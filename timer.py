@@ -1,153 +1,1024 @@
+"""
+Always-On-Top Timer with Pomodoro, stopwatch, camera presence,
+and screen-content classification (educational vs entertainment).
+"""
+
+from __future__ import annotations
+
+import platform
+import threading
+import time
 import tkinter as tk
 from tkinter import messagebox
-import time
-import platform
+from typing import Callable, Optional
 
-try: 
+try:
     import winsound
 except ImportError:
     winsound = None
 
-class AlwaysOnTopTimer:
-    def __init__(self, root):
-        self.root = root
-        self.root.title("Countdown Timer")
-        self.root.geometry("280x250")
-        self.root.attributes("-topmost", True)
+try:
+    import cv2
 
+    CAMERA_AVAILABLE = True
+except ImportError:
+    CAMERA_AVAILABLE = False
+
+# Production durations
+POMODORO_WORK_SEC = 25 * 60
+POMODORO_BREAK_SEC = 5 * 60
+
+# Detection thresholds
+ABSENCE_THRESHOLD_SEC = 5
+ENTERTAINMENT_HOLD_SEC = 4  # must stay entertainment this long before alert
+SCREEN_POLL_SEC = 1.5
+
+# --- Keyword banks for window-title classification ---
+
+EDUCATIONAL_KEYWORDS = (
+    "coursera", "udemy", "edx", "khan academy", "khanacademy",
+    "wikipedia", "stack overflow", "stackoverflow", "github",
+    "leetcode", "geeksforgeeks", "hackerrank", "codewars",
+    "tutorial", "lecture", "course", "documentation", "docs.",
+    "textbook", "study", "learn", "exam", "quiz", "classroom",
+    "moodle", "blackboard", "canvas", "brilliant.org", "duolingo",
+    "mit ocw", "openCourseWare", "scholar", "research", "arxiv",
+    "w3schools", "mdn web", "freecodecamp", "codecademy",
+    "chegg", "quizlet", "anki", "notion", "obsidian",
+    "visual studio", "vs code", "pycharm", "intellij",
+    "jupyter", "colab", "how to", "explained", "crash course",
+    "lesson", "chapter", "homework", "assignment", "syllabus",
+)
+
+ENTERTAINMENT_KEYWORDS = (
+    "netflix", "disney+", "disney plus", "hulu", "prime video",
+    "hbo max", "max -", "twitch", "tiktok", "instagram",
+    "facebook", "reddit", "discord", "spotify", "steam",
+    "epic games", "roblox", "minecraft", "fortnite",
+    "youtube music", "youtube shorts", "shorts",
+    "meme", "comedy", "funny", "gaming", "gameplay",
+    "vlog", "reaction", "prank", "asmr", "music video",
+    "trailer", "movie", "anime", "cartoon", "series",
+    "twitter", "x.com", "snapchat", "pinterest",
+    "crunchyroll", "hotstar", "youtube kids",
+)
+
+# Ambiguous hosts: classify by title keywords when present
+VIDEO_HOSTS = ("youtube", "youtu.be", "vimeo")
+
+
+def classify_screen_content(window_title: str) -> str:
+    """
+    Classify active window title as educational, entertainment, or neutral.
+    Returns: 'educational' | 'entertainment' | 'neutral'
+    """
+    title = (window_title or "").strip().lower()
+    if not title:
+        return "neutral"
+
+    # Ignore our own timer window
+    if "always on top timer" in title or title == "countdown timer":
+        return "neutral"
+
+    edu_hits = sum(1 for kw in EDUCATIONAL_KEYWORDS if kw in title)
+    ent_hits = sum(1 for kw in ENTERTAINMENT_KEYWORDS if kw in title)
+
+    is_video_host = any(h in title for h in VIDEO_HOSTS)
+
+    if is_video_host:
+        if edu_hits > 0 and edu_hits >= ent_hits:
+            return "educational"
+        if ent_hits > 0:
+            return "entertainment"
+        # Plain YouTube / Vimeo with no clear signal → treat as risk (entertainment)
+        return "entertainment"
+
+    if edu_hits > ent_hits and edu_hits > 0:
+        return "educational"
+    if ent_hits > edu_hits and ent_hits > 0:
+        return "entertainment"
+    if edu_hits > 0 and ent_hits > 0:
+        return "entertainment" if ent_hits >= edu_hits else "educational"
+
+    return "neutral"
+
+
+def get_active_window_title() -> str:
+    """Return foreground window title (Windows), or empty string elsewhere."""
+    if platform.system() != "Windows":
+        return ""
+    try:
+        user32 = __import__("ctypes").windll.user32
+        hwnd = user32.GetForegroundWindow()
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return ""
+        buf = __import__("ctypes").create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        return buf.value or ""
+    except Exception:
+        return ""
+
+
+class StudyMonitor:
+    """Webcam + face detection — checks if the user is at their desk."""
+
+    def __init__(self, on_absent: Callable[[], None], on_present: Callable[[], None]):
+        self.on_absent = on_absent
+        self.on_present = on_present
+        self.running = False
+        self._thread: Optional[threading.Thread] = None
+        self._capture = None
+        self._face_cascade = None
+        self._last_face_time = time.time()
+        self._alert_active = False
+
+    def start(self) -> bool:
+        if not CAMERA_AVAILABLE or self.running:
+            return False
+        try:
+            self._capture = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+            if not self._capture.isOpened():
+                self._capture = cv2.VideoCapture(0)
+            if not self._capture.isOpened():
+                return False
+            cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+            self._face_cascade = cv2.CascadeClassifier(cascade_path)
+            if self._face_cascade.empty():
+                return False
+        except Exception:
+            self.stop()
+            return False
+
+        self.running = True
+        self._last_face_time = time.time()
+        self._alert_active = False
+        self._thread = threading.Thread(target=self._monitor_loop, daemon=True)
+        self._thread.start()
+        return True
+
+    def stop(self) -> None:
+        self.running = False
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2)
+        self._thread = None
+        if self._capture is not None:
+            self._capture.release()
+            self._capture = None
+        self._alert_active = False
+
+    def _monitor_loop(self) -> None:
+        while self.running:
+            ret, frame = self._capture.read()
+            if not ret:
+                time.sleep(0.5)
+                continue
+
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            faces = self._face_cascade.detectMultiScale(
+                gray, scaleFactor=1.1, minNeighbors=5, minSize=(60, 60)
+            )
+
+            now = time.time()
+            if len(faces) > 0:
+                self._last_face_time = now
+                if self._alert_active:
+                    self._alert_active = False
+                    self.on_present()
+            elif now - self._last_face_time >= ABSENCE_THRESHOLD_SEC and not self._alert_active:
+                self._alert_active = True
+                self.on_absent()
+
+            time.sleep(0.3)
+
+
+class ScreenContentMonitor:
+    """
+    Polls the active window title and classifies educational vs entertainment.
+    Alerts when entertainment content is detected during study time.
+    """
+
+    def __init__(
+        self,
+        on_entertainment: Callable[[str, str], None],
+        on_ok: Callable[[], None],
+        on_status: Optional[Callable[[str, str], None]] = None,
+    ):
+        self.on_entertainment = on_entertainment
+        self.on_ok = on_ok
+        self.on_status = on_status
+        self.running = False
+        self._thread: Optional[threading.Thread] = None
+        self._alert_active = False
+        self._entertainment_since: Optional[float] = None
+        # Optional override for tests
+        self.title_provider: Callable[[], str] = get_active_window_title
+
+    def start(self) -> bool:
+        if self.running:
+            return False
+        self.running = True
+        self._alert_active = False
+        self._entertainment_since = None
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+        return True
+
+    def stop(self) -> None:
+        self.running = False
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2)
+        self._thread = None
+        self._alert_active = False
+        self._entertainment_since = None
+
+    def _loop(self) -> None:
+        while self.running:
+            title = self.title_provider()
+            label = classify_screen_content(title)
+
+            if self.on_status:
+                self.on_status(label, title)
+
+            now = time.time()
+            if label == "entertainment":
+                if self._entertainment_since is None:
+                    self._entertainment_since = now
+                elif (
+                    now - self._entertainment_since >= ENTERTAINMENT_HOLD_SEC
+                    and not self._alert_active
+                ):
+                    self._alert_active = True
+                    self.on_entertainment(label, title)
+            else:
+                self._entertainment_since = None
+                if self._alert_active:
+                    self._alert_active = False
+                    self.on_ok()
+
+            time.sleep(SCREEN_POLL_SEC)
+
+
+class AlwaysOnTopTimer:
+    MODES = ("countdown", "pomodoro", "stopwatch")
+
+    def __init__(self, root: tk.Tk, work_sec: int = POMODORO_WORK_SEC, break_sec: int = POMODORO_BREAK_SEC):
+        self.root = root
+        self.work_sec = work_sec
+        self.break_sec = break_sec
+
+        self.root.title("Always On Top Timer")
+        self.root.geometry("360x480")
+        self.root.attributes("-topmost", True)
+        self.root.minsize(340, 460)
+
+        self.mode = "countdown"
         self.time_left = 0
         self.running = False
         self.is_dark_mode = True
 
-        # FIXED: Restored the missing button and accent colors
+        self.pomodoro_phase = "work"
+        self.pomodoro_running = False
+
+        self.stopwatch_elapsed = 0.0
+        self.stopwatch_running = False
+        self.stopwatch_start_time: Optional[float] = None
+
+        self.camera_enabled = tk.BooleanVar(value=True)
+        self.screen_enabled = tk.BooleanVar(value=True)
+
+        self.study_monitor = StudyMonitor(self._on_study_absent, self._on_study_present)
+        self.screen_monitor = ScreenContentMonitor(
+            self._on_entertainment_detected,
+            self._on_content_ok,
+            self._on_screen_status,
+        )
+        self.study_alert_window: Optional[tk.Toplevel] = None
+        self.content_alert_window: Optional[tk.Toplevel] = None
+        self._last_content_label = "neutral"
+        self._last_window_title = ""
+
+        # Visual theme — deep slate + teal (productivity), not purple/cream AI defaults
         self.themes = {
-            "dark": {"bg": "#1e1e1e", "fg": "#ffffff", "btn_bg": "#333333", "btn_fg": "#ffffff", "accent": "#007acc"},
-            "light": {"bg": "#f3f3f3", "fg": "#000000", "btn_bg": "#e1e1e1", "btn_fg": "#000000", "accent": "#005a9e"}
+            "dark": {
+                "bg": "#0f1419",
+                "surface": "#1a2332",
+                "fg": "#e8eef4",
+                "muted": "#8b9aab",
+                "btn_bg": "#243044",
+                "btn_fg": "#e8eef4",
+                "accent": "#2dd4bf",
+                "accent_dim": "#0d9488",
+                "warn": "#ea580c",
+                "ok": "#34d399",
+                "danger": "#ef4444",
+                "entry_bg": "#121a24",
+            },
+            "light": {
+                "bg": "#eef2f6",
+                "surface": "#ffffff",
+                "fg": "#0f172a",
+                "muted": "#64748b",
+                "btn_bg": "#e2e8f0",
+                "btn_fg": "#0f172a",
+                "accent": "#0f766e",
+                "accent_dim": "#115e59",
+                "warn": "#c2410c",
+                "ok": "#059669",
+                "danger": "#dc2626",
+                "entry_bg": "#f8fafc",
+            },
         }
+
+        self._clock_after_id = None
 
         self.build_ui()
         self.apply_theme()
         self.update_real_time_clock()
+        self.show_mode("countdown")
 
-    def build_ui(self):
-        self.clock_label = tk.Label(self.root, font=("Segoe UI", 10, "italic"))
-        self.clock_label.pack(pady=(10,0))
+    # ------------------------------------------------------------------ UI
 
-        self.input_frame = tk.Frame(self.root)
-        self.input_frame.pack(pady=10)
+    def build_ui(self) -> None:
+        # Top brand bar
+        self.header = tk.Frame(self.root, height=48)
+        self.header.pack(fill=tk.X, padx=0, pady=0)
+        self.header.pack_propagate(False)
 
-        # Time Variables
-        self.h_var = tk.StringVar(value = "00")
-        self.m_var = tk.StringVar(value = "05")
-        self.s_var = tk.StringVar(value = "00")
+        self.brand_label = tk.Label(
+            self.header, text="FOCUS TIMER",
+            font=("Segoe UI Semibold", 11),
+        )
+        self.brand_label.pack(side=tk.LEFT, padx=16, pady=12)
 
-        # 1. Hours Entry
-        entry_font = ("Segoe UI", 12)
-        self.h_entry = tk.Entry(self.input_frame, textvariable=self.h_var, width=3, justify="center", font=entry_font)
-        self.h_entry.pack(side=tk.LEFT, padx=2)
+        self.clock_label = tk.Label(self.header, font=("Segoe UI", 9))
+        self.clock_label.pack(side=tk.RIGHT, padx=16)
+
+        # Mode switcher
+        self.mode_frame = tk.Frame(self.root)
+        self.mode_frame.pack(fill=tk.X, padx=14, pady=(10, 0))
+
+        self.mode_buttons = {}
+        for label, mode in [("Timer", "countdown"), ("Pomodoro", "pomodoro"), ("Stopwatch", "stopwatch")]:
+            btn = tk.Button(
+                self.mode_frame, text=label, width=10,
+                command=lambda m=mode: self.show_mode(m),
+                relief="flat", cursor="hand2",
+                font=("Segoe UI Semibold", 9), bd=0, padx=4, pady=6,
+            )
+            btn.pack(side=tk.LEFT, padx=3, expand=True, fill=tk.X)
+            self.mode_buttons[mode] = btn
+
+        # Main surface card
+        self.content_frame = tk.Frame(self.root)
+        self.content_frame.pack(fill=tk.BOTH, expand=True, padx=14, pady=12)
+
+        # --- Countdown panel ---
+        self.countdown_panel = tk.Frame(self.content_frame)
+
+        self.input_frame = tk.Frame(self.countdown_panel)
+        self.input_frame.pack(pady=(8, 4))
+
+        self.h_var = tk.StringVar(value="00")
+        self.m_var = tk.StringVar(value="05")
+        self.s_var = tk.StringVar(value="00")
+
+        entry_font = ("Cascadia Mono", 14) if platform.system() == "Windows" else ("Consolas", 14)
+        self._entry_font = entry_font
+
+        self.h_entry = tk.Entry(
+            self.input_frame, textvariable=self.h_var, width=3,
+            justify="center", font=entry_font, bd=0, highlightthickness=1,
+        )
+        self.h_entry.pack(side=tk.LEFT, padx=3, ipady=6)
         self.colon1 = tk.Label(self.input_frame, text=":", font=entry_font)
         self.colon1.pack(side=tk.LEFT)
-        
-        # 2. Minutes Entry
-        self.m_entry = tk.Entry(self.input_frame, textvariable=self.m_var, width=3, justify="center", font=entry_font)
-        self.m_entry.pack(side=tk.LEFT, padx=2)
+
+        self.m_entry = tk.Entry(
+            self.input_frame, textvariable=self.m_var, width=3,
+            justify="center", font=entry_font, bd=0, highlightthickness=1,
+        )
+        self.m_entry.pack(side=tk.LEFT, padx=3, ipady=6)
         self.colon2 = tk.Label(self.input_frame, text=":", font=entry_font)
         self.colon2.pack(side=tk.LEFT)
-        
-        # 3. Seconds Entry
-        self.s_entry = tk.Entry(self.input_frame, textvariable=self.s_var, width=3, justify="center", font=entry_font)
-        self.s_entry.pack(side=tk.LEFT, padx=2)
 
-        # Main Countdown Display
-        self.time_label = tk.Label(self.root, text="00:05:00", font=("Segoe UI", 28, "bold"))
-        self.time_label.pack(pady=5)
+        self.s_entry = tk.Entry(
+            self.input_frame, textvariable=self.s_var, width=3,
+            justify="center", font=entry_font, bd=0, highlightthickness=1,
+        )
+        self.s_entry.pack(side=tk.LEFT, padx=3, ipady=6)
 
-        # Buttons Frame
-        self.btn_frame = tk.Frame(self.root)
-        self.btn_frame.pack()
+        self.countdown_hint = tk.Label(
+            self.countdown_panel, text="Set hours : minutes : seconds",
+            font=("Segoe UI", 8),
+        )
+        self.countdown_hint.pack(pady=(0, 4))
 
-        # Customized Buttons
-        self.start_btn = tk.Button(self.btn_frame, text="Start", command=self.start_timer, width=8, relief="flat", cursor="hand2", font=("Segoe UI", 10, "bold"))
-        self.start_btn.pack(side=tk.LEFT, padx=5)
-        
-        self.stop_btn = tk.Button(self.btn_frame, text="Stop", command=self.stop_timer, width=8, relief="flat", cursor="hand2", font=("Segoe UI", 10, "bold"))
-        self.stop_btn.pack(side=tk.LEFT, padx=5)
+        # --- Pomodoro panel ---
+        self.pomodoro_panel = tk.Frame(self.content_frame)
 
-        # Theme Toggle Button
-        self.theme_btn = tk.Button(self.root, text="💡 Toggle Theme", command=self.toggle_theme, relief="flat", cursor="hand2", font=("Segoe UI", 8))
+        self.pomodoro_status = tk.Label(
+            self.pomodoro_panel, text="Work Session · 25 min",
+            font=("Segoe UI Semibold", 11),
+        )
+        self.pomodoro_status.pack(pady=(6, 2))
+
+        self.progress_canvas = tk.Canvas(
+            self.pomodoro_panel, height=6, highlightthickness=0, bd=0,
+        )
+        self.progress_canvas.pack(fill=tk.X, padx=8, pady=(4, 8))
+
+        self.monitor_frame = tk.Frame(self.pomodoro_panel)
+        self.monitor_frame.pack(pady=2, fill=tk.X)
+
+        self.screen_check = tk.Checkbutton(
+            self.monitor_frame,
+            text="Screen monitor (edu vs entertainment)",
+            variable=self.screen_enabled,
+            font=("Segoe UI", 9),
+            anchor="w",
+        )
+        self.screen_check.pack(fill=tk.X, padx=4)
+
+        camera_text = (
+            "Camera presence check"
+            if CAMERA_AVAILABLE
+            else "Camera unavailable (pip install opencv-python)"
+        )
+        self.camera_check = tk.Checkbutton(
+            self.monitor_frame,
+            text=camera_text,
+            variable=self.camera_enabled,
+            font=("Segoe UI", 9),
+            state=tk.NORMAL if CAMERA_AVAILABLE else tk.DISABLED,
+            anchor="w",
+        )
+        self.camera_check.pack(fill=tk.X, padx=4)
+
+        self.screen_status_label = tk.Label(
+            self.pomodoro_panel,
+            text="Screen: idle",
+            font=("Segoe UI", 8),
+            wraplength=300,
+            justify="left",
+        )
+        self.screen_status_label.pack(pady=(4, 2), padx=6, anchor="w")
+
+        self.pomodoro_hint = tk.Label(
+            self.pomodoro_panel,
+            text="25 min focus · 5 min break · alerts on finish",
+            font=("Segoe UI", 8),
+        )
+        self.pomodoro_hint.pack(pady=(0, 4))
+
+        # --- Stopwatch panel ---
+        self.stopwatch_panel = tk.Frame(self.content_frame)
+
+        self.stopwatch_hint = tk.Label(
+            self.stopwatch_panel, text="Counts up from zero · Start / Stop / Reset",
+            font=("Segoe UI", 9),
+        )
+        self.stopwatch_hint.pack(pady=12)
+
+        # --- Shared display ---
+        self.time_label = tk.Label(
+            self.content_frame, text="00:05:00",
+            font=("Cascadia Mono", 36, "bold") if platform.system() == "Windows" else ("Consolas", 36, "bold"),
+        )
+        self.time_label.pack(pady=(8, 4))
+
+        self.phase_badge = tk.Label(
+            self.content_frame, text="", font=("Segoe UI", 8),
+        )
+        self.phase_badge.pack(pady=(0, 6))
+
+        self.btn_frame = tk.Frame(self.content_frame)
+        self.btn_frame.pack(pady=4)
+
+        self.start_btn = tk.Button(
+            self.btn_frame, text="Start", command=self.start_action,
+            width=8, relief="flat", cursor="hand2",
+            font=("Segoe UI Semibold", 10), bd=0, pady=6,
+        )
+        self.start_btn.pack(side=tk.LEFT, padx=4)
+
+        self.stop_btn = tk.Button(
+            self.btn_frame, text="Stop", command=self.stop_action,
+            width=8, relief="flat", cursor="hand2",
+            font=("Segoe UI Semibold", 10), bd=0, pady=6,
+        )
+        self.stop_btn.pack(side=tk.LEFT, padx=4)
+
+        self.reset_btn = tk.Button(
+            self.btn_frame, text="Reset", command=self.reset_action,
+            width=8, relief="flat", cursor="hand2",
+            font=("Segoe UI Semibold", 10), bd=0, pady=6,
+        )
+        self.reset_btn.pack(side=tk.LEFT, padx=4)
+
+        self.footer = tk.Frame(self.root)
+        self.footer.pack(fill=tk.X, side=tk.BOTTOM)
+
+        self.theme_btn = tk.Button(
+            self.footer, text="Theme", command=self.toggle_theme,
+            relief="flat", cursor="hand2", font=("Segoe UI", 8), bd=0,
+        )
         self.theme_btn.pack(side=tk.BOTTOM, pady=10)
 
-    def apply_theme(self):
-        theme = self.themes["dark"] if self.is_dark_mode else self.themes["light"]
-        
-        # Apply colors to root and frames
-        self.root.config(bg=theme["bg"])
-        self.input_frame.config(bg=theme["bg"])
-        self.btn_frame.config(bg=theme["bg"])
+    def show_mode(self, mode: str) -> None:
+        if mode not in self.MODES:
+            return
+        self.stop_all()
+        self.mode = mode
 
-        # Apply colors to labels
-        for label in [self.clock_label, self.colon1, self.colon2, self.time_label]:
-            label.config(bg=theme["bg"], fg=theme["fg"])
+        for panel in (self.countdown_panel, self.pomodoro_panel, self.stopwatch_panel):
+            panel.pack_forget()
 
-        # Apply colors to entries
-        for entry in [self.h_entry, self.m_entry, self.s_entry]:
-            entry.config(bg=theme["btn_bg"], fg=theme["fg"], insertbackground=theme["fg"], relief="flat")
+        if mode == "countdown":
+            self.countdown_panel.pack(fill=tk.X)
+            self.phase_badge.config(text="CUSTOM COUNTDOWN")
+            self._set_display_from_countdown_input()
+        elif mode == "pomodoro":
+            self.pomodoro_panel.pack(fill=tk.X)
+            self.pomodoro_phase = "work"
+            self._update_pomodoro_display(reset=True)
+            self.phase_badge.config(text="POMODORO")
+        else:
+            self.stopwatch_panel.pack(fill=tk.X)
+            self._update_stopwatch_display()
+            self.phase_badge.config(text="STOPWATCH")
 
-        # Apply colors to buttons
-        self.start_btn.config(bg=theme["accent"], fg="#ffffff", activebackground="#005a9e", activeforeground="#ffffff")
-        self.stop_btn.config(bg=theme["btn_bg"], fg=theme["btn_fg"], activebackground="#555555", activeforeground="#ffffff")
-        self.theme_btn.config(bg=theme["bg"], fg=theme["fg"], activebackground=theme["btn_bg"], activeforeground=theme["fg"])
+        self._highlight_mode_button(mode)
+        self.apply_theme()
 
-    def toggle_theme(self):
+    def _highlight_mode_button(self, active_mode: str) -> None:
+        theme = self._theme()
+        for mode, btn in self.mode_buttons.items():
+            if mode == active_mode:
+                btn.config(bg=theme["accent"], fg="#0f1419" if self.is_dark_mode else "#ffffff",
+                           activebackground=theme["accent_dim"], activeforeground="#ffffff")
+            else:
+                btn.config(bg=theme["btn_bg"], fg=theme["btn_fg"],
+                           activebackground=theme["surface"], activeforeground=theme["fg"])
+
+    def _theme(self) -> dict:
+        return self.themes["dark"] if self.is_dark_mode else self.themes["light"]
+
+    def apply_theme(self) -> None:
+        t = self._theme()
+
+        for widget in (
+            self.root, self.header, self.mode_frame, self.content_frame,
+            self.input_frame, self.btn_frame, self.countdown_panel,
+            self.pomodoro_panel, self.stopwatch_panel, self.monitor_frame,
+            self.footer,
+        ):
+            widget.config(bg=t["bg"] if widget in (self.root, self.header, self.footer, self.mode_frame) else t["surface"])
+
+        self.root.config(bg=t["bg"])
+        self.header.config(bg=t["bg"])
+        self.mode_frame.config(bg=t["bg"])
+        self.footer.config(bg=t["bg"])
+        self.content_frame.config(bg=t["surface"])
+        self.countdown_panel.config(bg=t["surface"])
+        self.pomodoro_panel.config(bg=t["surface"])
+        self.stopwatch_panel.config(bg=t["surface"])
+        self.input_frame.config(bg=t["surface"])
+        self.btn_frame.config(bg=t["surface"])
+        self.monitor_frame.config(bg=t["surface"])
+
+        self.brand_label.config(bg=t["bg"], fg=t["accent"])
+        self.clock_label.config(bg=t["bg"], fg=t["muted"])
+
+        for label in (
+            self.colon1, self.colon2, self.time_label, self.countdown_hint,
+            self.pomodoro_status, self.pomodoro_hint, self.stopwatch_hint,
+            self.phase_badge, self.screen_status_label,
+        ):
+            label.config(bg=t["surface"], fg=t["fg"])
+
+        self.countdown_hint.config(fg=t["muted"])
+        self.pomodoro_hint.config(fg=t["muted"])
+        self.stopwatch_hint.config(fg=t["muted"])
+        self.phase_badge.config(fg=t["muted"])
+        self.screen_status_label.config(fg=t["muted"])
+
+        self.progress_canvas.config(bg=t["btn_bg"], highlightbackground=t["surface"])
+
+        for check in (self.screen_check, self.camera_check):
+            check.config(
+                bg=t["surface"], fg=t["fg"],
+                activebackground=t["surface"], selectcolor=t["btn_bg"],
+                activeforeground=t["fg"],
+            )
+
+        for entry in (self.h_entry, self.m_entry, self.s_entry):
+            entry.config(
+                bg=t["entry_bg"], fg=t["fg"], insertbackground=t["fg"],
+                highlightbackground=t["btn_bg"], highlightcolor=t["accent"],
+                relief="flat",
+            )
+
+        self.start_btn.config(
+            bg=t["accent"], fg="#0f1419" if self.is_dark_mode else "#ffffff",
+            activebackground=t["accent_dim"], activeforeground="#ffffff",
+        )
+        self.stop_btn.config(bg=t["btn_bg"], fg=t["btn_fg"],
+                             activebackground=t["warn"], activeforeground="#ffffff")
+        self.reset_btn.config(bg=t["btn_bg"], fg=t["btn_fg"],
+                              activebackground=t["btn_bg"], activeforeground=t["fg"])
+        self.theme_btn.config(bg=t["bg"], fg=t["muted"],
+                              activebackground=t["btn_bg"], activeforeground=t["fg"])
+
+        self._highlight_mode_button(self.mode)
+        self._draw_progress()
+
+    def toggle_theme(self) -> None:
         self.is_dark_mode = not self.is_dark_mode
         self.apply_theme()
 
-    def update_real_time_clock(self):
-        current_time = time.strftime('%I:%M:%S %p')
-        self.clock_label.config(text=f"Current Time: {current_time}")
-        self.root.after(1000, self.update_real_time_clock)
+    def update_real_time_clock(self) -> None:
+        try:
+            self.clock_label.config(text=time.strftime("%I:%M %p"))
+            self._clock_after_id = self.root.after(1000, self.update_real_time_clock)
+        except tk.TclError:
+            self._clock_after_id = None
 
-    def play_alarm(self):
+    # ------------------------------------------------------------------ Audio
+
+    def play_alarm(self, long: bool = False) -> None:
         if platform.system() == "Windows" and winsound:
-            winsound.Beep(1000, 1500)
+            if long:
+                for _ in range(3):
+                    winsound.Beep(880, 350)
+                    winsound.Beep(1100, 350)
+            else:
+                winsound.Beep(1000, 700)
         else:
-            print('\a')
+            print("\a")
 
-    def start_timer(self):
-        if not self.running:
-            try:
-                h = int(self.h_var.get())
-                m = int(self.m_var.get())
-                s = int(self.s_var.get())
-                self.time_left = h * 3600 + m * 60 + s
-                self.running = True
-                self.update_timer()
-            except ValueError:
-                messagebox.showerror("Invalid Input", "Please enter valid time values.")
+    def play_nudge(self) -> None:
+        if platform.system() == "Windows" and winsound:
+            winsound.Beep(520, 280)
+            winsound.Beep(420, 280)
+        else:
+            print("\a")
 
-    def stop_timer(self):
+    # ------------------------------------------------------------------ Helpers
+
+    def format_time(self, total_seconds) -> str:
+        total_seconds = max(0, int(total_seconds))
+        mins, secs = divmod(total_seconds, 60)
+        hours, mins = divmod(mins, 60)
+        return f"{hours:02d}:{mins:02d}:{secs:02d}"
+
+    def _set_display_from_countdown_input(self) -> None:
+        try:
+            h = int(self.h_var.get())
+            m = int(self.m_var.get())
+            s = int(self.s_var.get())
+            self.time_label.config(text=self.format_time(h * 3600 + m * 60 + s))
+        except ValueError:
+            self.time_label.config(text="00:05:00")
+
+    def _draw_progress(self) -> None:
+        if not hasattr(self, "progress_canvas"):
+            return
+        t = self._theme()
+        self.progress_canvas.delete("all")
+        self.progress_canvas.update_idletasks()
+        w = max(self.progress_canvas.winfo_width(), 100)
+        h = 6
+        total = self.work_sec if self.pomodoro_phase == "work" else self.break_sec
+        remaining = self.time_left if self.mode == "pomodoro" else total
+        if total <= 0:
+            ratio = 0
+        else:
+            ratio = max(0.0, min(1.0, remaining / total))
+        fill_w = int(w * ratio)
+        color = t["accent"] if self.pomodoro_phase == "work" else t["ok"]
+        self.progress_canvas.create_rectangle(0, 0, w, h, fill=t["btn_bg"], outline="")
+        self.progress_canvas.create_rectangle(0, 0, fill_w, h, fill=color, outline="")
+
+    # ------------------------------------------------------------------ Actions
+
+    def start_action(self) -> None:
+        if self.mode == "countdown":
+            self.start_countdown()
+        elif self.mode == "pomodoro":
+            self.start_pomodoro()
+        else:
+            self.start_stopwatch()
+
+    def stop_action(self) -> None:
+        if self.mode == "countdown":
+            self.running = False
+        elif self.mode == "pomodoro":
+            self.pomodoro_running = False
+            self._stop_monitors()
+        else:
+            if self.stopwatch_running and self.stopwatch_start_time is not None:
+                self.stopwatch_elapsed += time.time() - self.stopwatch_start_time
+            self.stopwatch_running = False
+            self.stopwatch_start_time = None
+
+    def reset_action(self) -> None:
+        self.stop_all()
+        if self.mode == "countdown":
+            self._set_display_from_countdown_input()
+        elif self.mode == "pomodoro":
+            self.pomodoro_phase = "work"
+            self._update_pomodoro_display(reset=True)
+            self.screen_status_label.config(text="Screen: idle")
+        else:
+            self.stopwatch_elapsed = 0
+            self._update_stopwatch_display()
+
+    def stop_all(self) -> None:
         self.running = False
+        self.pomodoro_running = False
+        if self.stopwatch_running and self.stopwatch_start_time is not None:
+            self.stopwatch_elapsed += time.time() - self.stopwatch_start_time
+        self.stopwatch_running = False
+        self.stopwatch_start_time = None
+        self._stop_monitors()
+        self._close_study_alert()
+        self._close_content_alert()
 
-    def update_timer(self):
+    # --- Countdown ---
+
+    def start_countdown(self) -> None:
+        if self.running:
+            return
+        try:
+            h = int(self.h_var.get())
+            m = int(self.m_var.get())
+            s = int(self.s_var.get())
+            self.time_left = h * 3600 + m * 60 + s
+            if self.time_left <= 0:
+                messagebox.showerror("Invalid Input", "Please set a time greater than zero.")
+                return
+            self.running = True
+            self.update_countdown()
+        except ValueError:
+            messagebox.showerror("Invalid Input", "Please enter valid time values.")
+
+    def update_countdown(self) -> None:
         if self.running and self.time_left > 0:
-            mins, secs = divmod(self.time_left, 60)
-            hours, mins = divmod(mins, 60)
-
-            time_string = f"{hours:02d}:{mins:02d}:{secs:02d}"
-            self.time_label.config(text=time_string)
-
+            self.time_label.config(text=self.format_time(self.time_left))
             self.time_left -= 1
-            self.root.after(1000, self.update_timer)
-        
+            self.root.after(1000, self.update_countdown)
         elif self.time_left <= 0 and self.running:
             self.running = False
             self.time_label.config(text="00:00:00")
-
             self.root.lift()
-            self.play_alarm()
+            self.play_alarm(long=True)
             messagebox.showinfo("Timer", "Time's up!")
+
+    # --- Pomodoro ---
+
+    def start_pomodoro(self) -> None:
+        if self.pomodoro_running:
+            return
+        self.pomodoro_running = True
+        if self.pomodoro_phase == "work":
+            self._start_monitors()
+        self.update_pomodoro()
+
+    def _update_pomodoro_display(self, reset: bool = False) -> None:
+        if reset:
+            self.time_left = self.work_sec if self.pomodoro_phase == "work" else self.break_sec
+        t = self._theme()
+        if self.pomodoro_phase == "work":
+            mins = self.work_sec // 60
+            self.pomodoro_status.config(text=f"Work Session · {mins} min", fg=t["accent"])
+        else:
+            mins = self.break_sec // 60
+            self.pomodoro_status.config(text=f"Break · {mins} min", fg=t["ok"])
+        self.time_label.config(text=self.format_time(self.time_left))
+        self._draw_progress()
+
+    def update_pomodoro(self) -> None:
+        if not self.pomodoro_running:
+            return
+
+        self.time_label.config(text=self.format_time(self.time_left))
+        self._draw_progress()
+        self._update_alert_timers()
+
+        if self.time_left > 0:
+            self.time_left -= 1
+            self.root.after(1000, self.update_pomodoro)
+            return
+
+        self.pomodoro_running = False
+        self._stop_monitors()
+        self._close_study_alert()
+        self._close_content_alert()
+
+        if self.pomodoro_phase == "work":
+            self.play_alarm(long=True)
+            self.root.lift()
+            messagebox.showinfo(
+                "Pomodoro",
+                f"{self.work_sec // 60}-minute work session complete!\nTake a {self.break_sec // 60}-minute break.",
+            )
+            self.pomodoro_phase = "break"
+            self.time_left = self.break_sec
+            self._update_pomodoro_display()
+            self.pomodoro_running = True
+            self.root.after(500, self.update_pomodoro)
+        else:
+            self.play_alarm(long=True)
+            self.root.lift()
+            messagebox.showinfo(
+                "Pomodoro",
+                f"Break is over!\nReady for another {self.work_sec // 60}-minute session?",
+            )
+            self.pomodoro_phase = "work"
+            self.time_left = self.work_sec
+            self._update_pomodoro_display()
+
+    # --- Stopwatch ---
+
+    def start_stopwatch(self) -> None:
+        if self.stopwatch_running:
+            return
+        self.stopwatch_running = True
+        self.stopwatch_start_time = time.time()
+        self.update_stopwatch()
+
+    def _update_stopwatch_display(self) -> None:
+        elapsed = self.stopwatch_elapsed
+        if self.stopwatch_running and self.stopwatch_start_time is not None:
+            elapsed += time.time() - self.stopwatch_start_time
+        self.time_label.config(text=self.format_time(elapsed))
+
+    def update_stopwatch(self) -> None:
+        if self.stopwatch_running:
+            self._update_stopwatch_display()
+            self.root.after(100, self.update_stopwatch)
+
+    # --- Monitors ---
+
+    def _start_monitors(self) -> None:
+        if self.screen_enabled.get():
+            self.screen_monitor.start()
+            self.screen_status_label.config(text="Screen: watching…")
+
+        if self.camera_enabled.get() and CAMERA_AVAILABLE:
+            if not self.study_monitor.start():
+                messagebox.showwarning(
+                    "Camera",
+                    "Could not access the webcam.\nContinuing with screen monitoring only.",
+                )
+
+    def _stop_monitors(self) -> None:
+        self.study_monitor.stop()
+        self.screen_monitor.stop()
+
+    def _on_study_absent(self) -> None:
+        self.root.after(0, self._show_study_alert)
+
+    def _on_study_present(self) -> None:
+        self.root.after(0, self._close_study_alert)
+
+    def _on_entertainment_detected(self, label: str, title: str) -> None:
+        self.root.after(0, lambda: self._show_content_alert(title))
+
+    def _on_content_ok(self) -> None:
+        self.root.after(0, self._close_content_alert)
+
+    def _on_screen_status(self, label: str, title: str) -> None:
+        self._last_content_label = label
+        self._last_window_title = title
+        self.root.after(0, lambda: self._refresh_screen_status(label, title))
+
+    def _refresh_screen_status(self, label: str, title: str) -> None:
+        t = self._theme()
+        short = (title[:48] + "…") if len(title) > 48 else title
+        if label == "educational":
+            color = t["ok"]
+            text = f"Screen: educational ✓  {short}"
+        elif label == "entertainment":
+            color = t["danger"]
+            text = f"Screen: entertainment ⚠  {short}"
+        else:
+            color = t["muted"]
+            text = f"Screen: neutral  {short}" if short else "Screen: watching…"
+        self.screen_status_label.config(text=text, fg=color)
+
+    def _show_study_alert(self) -> None:
+        if self.study_alert_window and self.study_alert_window.winfo_exists():
+            self._update_alert_timers()
+            return
+
+        self.play_nudge()
+        t = self._theme()
+        self.study_alert_window = self._make_alert_window(
+            "Study Alert",
+            "Noticed not studying!",
+            "Get back to studying — camera lost your face.",
+            t["warn"],
+        )
+        self.root.lift()
+
+    def _show_content_alert(self, title: str) -> None:
+        if self.content_alert_window and self.content_alert_window.winfo_exists():
+            self._update_alert_timers()
+            return
+
+        self.play_nudge()
+        t = self._theme()
+        short = (title[:60] + "…") if len(title) > 60 else (title or "entertainment content")
+        self.content_alert_window = self._make_alert_window(
+            "Focus Alert",
+            "Entertainment detected!",
+            f"Switch to educational content.\n{short}",
+            t["danger"],
+            is_content=True,
+        )
+        self.root.lift()
+
+    def _make_alert_window(
+        self, title: str, headline: str, body: str, bg: str, is_content: bool = False
+    ) -> tk.Toplevel:
+        win = tk.Toplevel(self.root)
+        win.title(title)
+        win.geometry("380x200")
+        win.attributes("-topmost", True)
+        win.configure(bg=bg)
+        win.protocol("WM_DELETE_WINDOW", lambda: None)
+
+        tk.Label(
+            win, text=headline, font=("Segoe UI Semibold", 15),
+            bg=bg, fg="#ffffff",
+        ).pack(pady=(16, 4))
+
+        tk.Label(
+            win, text=body, font=("Segoe UI", 10),
+            bg=bg, fg="#ffffff", wraplength=340, justify="center",
+        ).pack(pady=(0, 8))
+
+        timer_lbl = tk.Label(
+            win, text="", font=("Cascadia Mono", 13, "bold") if platform.system() == "Windows" else ("Consolas", 13, "bold"),
+            bg=bg, fg="#ffffff",
+        )
+        timer_lbl.pack(pady=(0, 8))
+
+        if is_content:
+            self.content_alert_timer_label = timer_lbl
+        else:
+            self.study_alert_timer_label = timer_lbl
+
+        self._update_alert_timers()
+
+        def repeat_nudge(w=win):
+            if w.winfo_exists():
+                self.play_nudge()
+                w.after(3000, repeat_nudge)
+
+        win.after(3000, repeat_nudge)
+        return win
+
+    def _update_alert_timers(self) -> None:
+        remaining = f"Remaining: {self.format_time(self.time_left)}"
+        if getattr(self, "study_alert_timer_label", None) is not None:
+            try:
+                if self.study_alert_window and self.study_alert_window.winfo_exists():
+                    self.study_alert_timer_label.config(text=remaining)
+            except tk.TclError:
+                pass
+        if getattr(self, "content_alert_timer_label", None) is not None:
+            try:
+                if self.content_alert_window and self.content_alert_window.winfo_exists():
+                    self.content_alert_timer_label.config(text=remaining)
+            except tk.TclError:
+                pass
+
+    def _close_study_alert(self) -> None:
+        if self.study_alert_window and self.study_alert_window.winfo_exists():
+            self.study_alert_window.destroy()
+        self.study_alert_window = None
+
+    def _close_content_alert(self) -> None:
+        if self.content_alert_window and self.content_alert_window.winfo_exists():
+            self.content_alert_window.destroy()
+        self.content_alert_window = None
+
+    def on_close(self) -> None:
+        self.stop_all()
+        if self._clock_after_id is not None:
+            try:
+                self.root.after_cancel(self._clock_after_id)
+            except tk.TclError:
+                pass
+            self._clock_after_id = None
+        self.root.destroy()
+
 
 if __name__ == "__main__":
     root = tk.Tk()
     app = AlwaysOnTopTimer(root)
+    root.protocol("WM_DELETE_WINDOW", app.on_close)
     root.mainloop()

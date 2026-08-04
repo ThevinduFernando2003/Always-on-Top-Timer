@@ -1,24 +1,51 @@
-# Always-On-Top Pro Timer ⏱️
+# Always-On-Top Pro Timer
 
-A lightweight, customizable countdown timer built with Python and Tkinter. This timer is designed to stay on top of all other windows and applications, making it perfect for productivity, presentations, or tracking tasks without losing sight of the clock.
+A lightweight always-on-top productivity timer with Pomodoro, stopwatch, camera presence checks, and **screen content monitoring** that flags entertainment vs educational windows during study time.
 
-## ✨ Features
+## Features
 
-* **Always On Top:** The window pins itself above your browser tabs, IDEs, and other apps so you never lose track of time.
-* **Customizable Countdown:** Easily set the hours, minutes, and seconds before hitting start.
-* **Real-Time Clock:** Displays your current local system time at the top.
-* **Dark/Light Mode:** Includes a built-in theme toggle to match your desktop aesthetic.
-* **Audio Alarm:** Plays a system beep when the countdown reaches zero (Windows) or triggers a standard system alert (Mac/Linux).
-* **Auto-Focus:** Automatically brings itself to the absolute front of your screen when the timer finishes.
+* **Always On Top** — stays above other apps
+* **Three modes** — custom countdown, Pomodoro (25 / 5), stopwatch
+* **Screen monitor** — reads the active window title and classifies educational vs entertainment content; alerts if entertainment is detected during Pomodoro work
+* **Camera presence** — optional webcam face check during Pomodoro work
+* **Sound alerts** — phase complete and focus nudges
+* **Dark / light themes** — slate + teal visual theme
 
-## 🚀 Prerequisites
+## Prerequisites
 
-To run the raw script, you will need:
-* **Python 3.x** installed on your system.
-* **Tkinter** (Usually comes pre-installed with Python).
+* Python 3.x
+* Tkinter (usually bundled with Python)
+* OpenCV for camera monitoring: `pip install -r requirements.txt`
 
-## 🛠️ How to Run
+## How to Run
 
-1. Clone this repository to your local machine:
-   ```bash
-   git clone [https://github.com/YourUsername/AlwaysOnTopTimer.git](https://github.com/YourUsername/AlwaysOnTopTimer.git)
+```bash
+pip install -r requirements.txt
+python timer.py
+```
+
+### Pomodoro + monitoring
+
+1. Open **Pomodoro**
+2. Keep **Screen monitor** checked (and optionally **Camera presence**)
+3. **Start** — 25 min focus begins
+4. If the active window looks like entertainment (Netflix, TikTok, generic YouTube, etc.), an alert appears with remaining time and a nudge sound
+5. Educational titles (Coursera, Khan Academy, tutorials, lectures, IDE/docs) are treated as OK
+6. When 25 min ends, a sound plays and a 5 min break starts (monitors pause)
+
+### How screen classification works
+
+The monitor reads the **foreground window title** (Windows) and matches keywords:
+
+| Educational examples | Entertainment examples |
+|---|---|
+| Coursera, Khan Academy, LeetCode, MDN, Stack Overflow, tutorials, lectures | Netflix, Twitch, TikTok, Reddit, Discord, YouTube Shorts / Music |
+| YouTube titles with tutorial / lecture / explained / course | Plain YouTube titles without study signals |
+
+This is heuristic (title-based), not full video understanding.
+
+## Tests
+
+```bash
+python -m unittest test_timer.py -v
+```
