@@ -104,20 +104,51 @@ def classify_screen_content(window_title: str) -> str:
 
 
 def get_active_window_title() -> str:
-    """Return foreground window title (Windows), or empty string elsewhere."""
-    if platform.system() != "Windows":
-        return ""
+    """Return the foreground window title on Windows, macOS, or Linux when possible."""
+    system = platform.system()
     try:
-        user32 = __import__("ctypes").windll.user32
-        hwnd = user32.GetForegroundWindow()
-        length = user32.GetWindowTextLengthW(hwnd)
-        if length <= 0:
-            return ""
-        buf = __import__("ctypes").create_unicode_buffer(length + 1)
-        user32.GetWindowTextW(hwnd, buf, length + 1)
-        return buf.value or ""
+        if system == "Windows":
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetForegroundWindow()
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return ""
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            return buf.value or ""
+
+        if system == "Darwin":
+            import subprocess
+
+            script = (
+                'tell application "System Events" to get name of '
+                "first application process whose frontmost is true"
+            )
+            result = subprocess.run(
+                ["osascript", "-e", script],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            return (result.stdout or "").strip()
+
+        if system == "Linux":
+            import subprocess
+
+            # Prefer xdotool when available
+            result = subprocess.run(
+                ["xdotool", "getactivewindow", "getwindowname"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            if result.returncode == 0:
+                return (result.stdout or "").strip()
     except Exception:
         return ""
+    return ""
 
 
 class StudyMonitor:
@@ -137,8 +168,11 @@ class StudyMonitor:
         if not CAMERA_AVAILABLE or self.running:
             return False
         try:
-            self._capture = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-            if not self._capture.isOpened():
+            if platform.system() == "Windows":
+                self._capture = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+                if not self._capture.isOpened():
+                    self._capture = cv2.VideoCapture(0)
+            else:
                 self._capture = cv2.VideoCapture(0)
             if not self._capture.isOpened():
                 return False
