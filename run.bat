@@ -21,6 +21,9 @@ if not exist ".venv\Scripts\python.exe" (
 )
 
 echo Installing / updating dependencies...
+echo (First run only: downloads ~150-250 MB, mostly scikit-learn/scipy for the
+echo  content classifier. This can take several minutes - please wait, do not
+echo  close this window.)
 ".venv\Scripts\python.exe" -m pip install --upgrade pip >nul
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 (

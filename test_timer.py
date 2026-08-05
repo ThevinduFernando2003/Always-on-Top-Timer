@@ -6,8 +6,15 @@ import threading
 import time
 import tkinter as tk
 import unittest
+from unittest.mock import patch
 
-from timer import AlwaysOnTopTimer, ScreenContentMonitor, classify_screen_content
+from timer import (
+    AlwaysOnTopTimer,
+    CameraStatus,
+    ScreenContentMonitor,
+    StudyMonitor,
+    classify_screen_content,
+)
 
 
 class TestClassifyScreenContent(unittest.TestCase):
@@ -176,6 +183,51 @@ class TestScreenContentMonitor(unittest.TestCase):
         mon.stop()
         self.assertIn("ent", events)
         self.assertIn("ok", events)
+
+
+class TestCameraStatus(unittest.TestCase):
+    """StudyMonitor.start() must return a distinct status per real-world cause."""
+
+    def test_no_module_when_opencv_unavailable(self):
+        with patch("timer.CAMERA_AVAILABLE", False):
+            sm = StudyMonitor(on_absent=lambda: None, on_present=lambda: None)
+            self.assertEqual(sm.start(), CameraStatus.NO_MODULE)
+
+    def test_already_running(self):
+        with patch("timer.CAMERA_AVAILABLE", True):
+            sm = StudyMonitor(on_absent=lambda: None, on_present=lambda: None)
+            sm.running = True
+            self.assertEqual(sm.start(), CameraStatus.ALREADY_RUNNING)
+
+    def test_no_device_when_capture_fails_with_no_stderr_signal(self):
+        with patch("timer.CAMERA_AVAILABLE", True), patch(
+            "timer._open_camera_with_diagnostics", return_value=(None, False, False, "")
+        ):
+            sm = StudyMonitor(on_absent=lambda: None, on_present=lambda: None)
+            self.assertEqual(sm.start(), CameraStatus.NO_DEVICE)
+
+    def test_permission_denied_when_stderr_has_denial_marker(self):
+        denial_text = "AVFoundation: this app is not authorized to capture video"
+        with patch("timer.CAMERA_AVAILABLE", True), patch(
+            "timer._open_camera_with_diagnostics", return_value=(None, False, False, denial_text)
+        ):
+            sm = StudyMonitor(on_absent=lambda: None, on_present=lambda: None)
+            self.assertEqual(sm.start(), CameraStatus.PERMISSION_DENIED)
+
+    def test_in_use_when_stderr_has_busy_marker(self):
+        busy_text = "VIDIOC_STREAMON: Device or resource busy"
+        with patch("timer.CAMERA_AVAILABLE", True), patch(
+            "timer._open_camera_with_diagnostics", return_value=(None, False, False, busy_text)
+        ):
+            sm = StudyMonitor(on_absent=lambda: None, on_present=lambda: None)
+            self.assertEqual(sm.start(), CameraStatus.IN_USE)
+
+    def test_unknown_error_when_opening_raises(self):
+        with patch("timer.CAMERA_AVAILABLE", True), patch(
+            "timer._open_camera_with_diagnostics", side_effect=Exception("boom")
+        ):
+            sm = StudyMonitor(on_absent=lambda: None, on_present=lambda: None)
+            self.assertEqual(sm.start(), CameraStatus.UNKNOWN_ERROR)
 
 
 class TestTimerAppLogic(unittest.TestCase):

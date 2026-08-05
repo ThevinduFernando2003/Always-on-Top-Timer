@@ -13,3 +13,5 @@ Thumbs.db
 .idea/
 .vscode/
 *.log
+FAULTS_REPORT.md
+INTERNAL_ARCHITECTURE.md
