@@ -5,12 +5,18 @@ and screen-content classification (educational vs entertainment).
 
 from __future__ import annotations
 
+import os
 import platform
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
 from tkinter import messagebox
 from typing import Callable, Optional
+
+from classifier.classify import classify as classify_screen_content, log_feedback
 
 try:
     import winsound
@@ -32,75 +38,21 @@ POMODORO_BREAK_SEC = 5 * 60
 ABSENCE_THRESHOLD_SEC = 5
 ENTERTAINMENT_HOLD_SEC = 4  # must stay entertainment this long before alert
 SCREEN_POLL_SEC = 1.5
+TOPMOST_REASSERT_MS = 4000
 
-# --- Keyword banks for window-title classification ---
-
-EDUCATIONAL_KEYWORDS = (
-    "coursera", "udemy", "edx", "khan academy", "khanacademy",
-    "wikipedia", "stack overflow", "stackoverflow", "github",
-    "leetcode", "geeksforgeeks", "hackerrank", "codewars",
-    "tutorial", "lecture", "course", "documentation", "docs.",
-    "textbook", "study", "learn", "exam", "quiz", "classroom",
-    "moodle", "blackboard", "canvas", "brilliant.org", "duolingo",
-    "mit ocw", "openCourseWare", "scholar", "research", "arxiv",
-    "w3schools", "mdn web", "freecodecamp", "codecademy",
-    "chegg", "quizlet", "anki", "notion", "obsidian",
-    "visual studio", "vs code", "pycharm", "intellij",
-    "jupyter", "colab", "how to", "explained", "crash course",
-    "lesson", "chapter", "homework", "assignment", "syllabus",
-)
-
-ENTERTAINMENT_KEYWORDS = (
-    "netflix", "disney+", "disney plus", "hulu", "prime video",
-    "hbo max", "max -", "twitch", "tiktok", "instagram",
-    "facebook", "reddit", "discord", "spotify", "steam",
-    "epic games", "roblox", "minecraft", "fortnite",
-    "youtube music", "youtube shorts", "shorts",
-    "meme", "comedy", "funny", "gaming", "gameplay",
-    "vlog", "reaction", "prank", "asmr", "music video",
-    "trailer", "movie", "anime", "cartoon", "series",
-    "twitter", "x.com", "snapchat", "pinterest",
-    "crunchyroll", "hotstar", "youtube kids",
-)
-
-# Ambiguous hosts: classify by title keywords when present
-VIDEO_HOSTS = ("youtube", "youtu.be", "vimeo")
+ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "sounds")
+NUDGE_WAV = os.path.join(ASSETS_DIR, "nudge.wav")
+ALARM_WAV = os.path.join(ASSETS_DIR, "alarm.wav")
 
 
-def classify_screen_content(window_title: str) -> str:
-    """
-    Classify active window title as educational, entertainment, or neutral.
-    Returns: 'educational' | 'entertainment' | 'neutral'
-    """
-    title = (window_title or "").strip().lower()
-    if not title:
-        return "neutral"
-
-    # Ignore our own timer window
-    if "always on top timer" in title or title == "countdown timer":
-        return "neutral"
-
-    edu_hits = sum(1 for kw in EDUCATIONAL_KEYWORDS if kw in title)
-    ent_hits = sum(1 for kw in ENTERTAINMENT_KEYWORDS if kw in title)
-
-    is_video_host = any(h in title for h in VIDEO_HOSTS)
-
-    if is_video_host:
-        if edu_hits > 0 and edu_hits >= ent_hits:
-            return "educational"
-        if ent_hits > 0:
-            return "entertainment"
-        # Plain YouTube / Vimeo with no clear signal → treat as risk (entertainment)
-        return "entertainment"
-
-    if edu_hits > ent_hits and edu_hits > 0:
-        return "educational"
-    if ent_hits > edu_hits and ent_hits > 0:
-        return "entertainment"
-    if edu_hits > 0 and ent_hits > 0:
-        return "entertainment" if ent_hits >= edu_hits else "educational"
-
-    return "neutral"
+class CameraStatus:
+    OK = "ok"
+    NO_MODULE = "no_module"
+    ALREADY_RUNNING = "already_running"
+    NO_DEVICE = "no_device"
+    IN_USE = "in_use"
+    PERMISSION_DENIED = "permission_denied"
+    UNKNOWN_ERROR = "unknown_error"
 
 
 def get_active_window_title() -> str:
@@ -120,8 +72,6 @@ def get_active_window_title() -> str:
             return buf.value or ""
 
         if system == "Darwin":
-            import subprocess
-
             script = (
                 'tell application "System Events" to get name of '
                 "first application process whose frontmost is true"
@@ -135,8 +85,6 @@ def get_active_window_title() -> str:
             return (result.stdout or "").strip()
 
         if system == "Linux":
-            import subprocess
-
             # Prefer xdotool when available
             result = subprocess.run(
                 ["xdotool", "getactivewindow", "getwindowname"],
@@ -149,6 +97,79 @@ def get_active_window_title() -> str:
     except Exception:
         return ""
     return ""
+
+
+# Best-effort substrings native camera backends print to stderr when the OS
+# blocks access or another process holds the device. Not exhaustive and not
+# guaranteed on every OS/driver version -- see README for the caveat. When
+# nothing matches, a failed open is reported as NO_DEVICE (the most common
+# real-world cause) rather than guessing.
+_PERMISSION_DENIAL_MARKERS = (
+    "not authorized",
+    "permission denied",
+    "access is denied",
+    "not authorized to capture",
+    "authorization denied",
+    "camera access",
+)
+_IN_USE_MARKERS = (
+    "device or resource busy",
+    "already in use",
+    "in use by another",
+    "could not lock",
+    "device busy",
+    "vidioc_streamon",
+)
+
+
+def _open_camera_with_diagnostics(index: int = 0):
+    """
+    Opens the camera while capturing native stderr output, so permission
+    denial (AVFoundation/DirectShow/V4L2) can be told apart from a missing
+    device. Returns (capture_or_None, opened, read_ok, captured_stderr).
+    """
+    captured = ""
+    saved_fd = None
+    tmp_file = None
+    stderr_fd = None
+
+    try:
+        stderr_fd = sys.stderr.fileno()
+        saved_fd = os.dup(stderr_fd)
+        tmp_file = tempfile.TemporaryFile(mode="w+")
+        os.dup2(tmp_file.fileno(), stderr_fd)
+    except Exception:
+        saved_fd = None  # stderr redirection unsupported here; proceed without it
+
+    cap = None
+    opened = False
+    read_ok = False
+    try:
+        if platform.system() == "Windows":
+            cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
+            if not cap.isOpened():
+                cap.release()
+                cap = cv2.VideoCapture(index)
+        else:
+            cap = cv2.VideoCapture(index)
+        opened = cap.isOpened()
+        if opened:
+            read_ok, _ = cap.read()
+    finally:
+        if saved_fd is not None:
+            try:
+                os.dup2(saved_fd, stderr_fd)
+                os.close(saved_fd)
+            except Exception:
+                pass
+            try:
+                tmp_file.seek(0)
+                captured = tmp_file.read()
+                tmp_file.close()
+            except Exception:
+                captured = ""
+
+    return cap, opened, read_ok, captured
 
 
 class StudyMonitor:
@@ -164,32 +185,46 @@ class StudyMonitor:
         self._last_face_time = time.time()
         self._alert_active = False
 
-    def start(self) -> bool:
-        if not CAMERA_AVAILABLE or self.running:
-            return False
-        try:
-            if platform.system() == "Windows":
-                self._capture = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-                if not self._capture.isOpened():
-                    self._capture = cv2.VideoCapture(0)
-            else:
-                self._capture = cv2.VideoCapture(0)
-            if not self._capture.isOpened():
-                return False
-            cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-            self._face_cascade = cv2.CascadeClassifier(cascade_path)
-            if self._face_cascade.empty():
-                return False
-        except Exception:
-            self.stop()
-            return False
+    def start(self) -> str:
+        """Attempt to start the camera monitor. Returns a CameraStatus code."""
+        if not CAMERA_AVAILABLE:
+            return CameraStatus.NO_MODULE
+        if self.running:
+            return CameraStatus.ALREADY_RUNNING
 
+        try:
+            cap, opened, read_ok, captured_stderr = _open_camera_with_diagnostics(0)
+        except Exception:
+            return CameraStatus.UNKNOWN_ERROR
+
+        if not opened or not read_ok:
+            if cap is not None:
+                cap.release()
+            lowered = captured_stderr.lower()
+            if any(marker in lowered for marker in _PERMISSION_DENIAL_MARKERS):
+                return CameraStatus.PERMISSION_DENIED
+            if any(marker in lowered for marker in _IN_USE_MARKERS):
+                return CameraStatus.IN_USE
+            return CameraStatus.NO_DEVICE
+
+        try:
+            cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+            face_cascade = cv2.CascadeClassifier(cascade_path)
+            if face_cascade.empty():
+                cap.release()
+                return CameraStatus.UNKNOWN_ERROR
+        except Exception:
+            cap.release()
+            return CameraStatus.UNKNOWN_ERROR
+
+        self._capture = cap
+        self._face_cascade = face_cascade
         self.running = True
         self._last_face_time = time.time()
         self._alert_active = False
         self._thread = threading.Thread(target=self._monitor_loop, daemon=True)
         self._thread.start()
-        return True
+        return CameraStatus.OK
 
     def stop(self) -> None:
         self.running = False
@@ -318,7 +353,8 @@ class AlwaysOnTopTimer:
         self.stopwatch_running = False
         self.stopwatch_start_time: Optional[float] = None
 
-        self.camera_enabled = tk.BooleanVar(value=True)
+        # Camera presence check is optional and off by default (privacy-sensitive).
+        self.camera_enabled = tk.BooleanVar(value=False)
         self.screen_enabled = tk.BooleanVar(value=True)
 
         self.study_monitor = StudyMonitor(self._on_study_absent, self._on_study_present)
@@ -365,10 +401,12 @@ class AlwaysOnTopTimer:
         }
 
         self._clock_after_id = None
+        self._topmost_after_id = None
 
         self.build_ui()
         self.apply_theme()
         self.update_real_time_clock()
+        self._reassert_topmost()
         self.show_mode("countdown")
 
     # ------------------------------------------------------------------ UI
@@ -475,9 +513,9 @@ class AlwaysOnTopTimer:
         self.screen_check.pack(fill=tk.X, padx=4)
 
         camera_text = (
-            "Camera presence check"
+            "Camera presence check (off by default)"
             if CAMERA_AVAILABLE
-            else "Camera unavailable (pip install opencv-python)"
+            else "Camera unavailable (pip install opencv-python-headless)"
         )
         self.camera_check = tk.Checkbutton(
             self.monitor_frame,
@@ -515,9 +553,13 @@ class AlwaysOnTopTimer:
         self.stopwatch_hint.pack(pady=12)
 
         # --- Shared display ---
+        mono_family = "Cascadia Mono" if platform.system() == "Windows" else "Consolas"
+        self._normal_time_font = (mono_family, 36, "bold")
+        self._stopwatch_time_font = (mono_family, 44, "bold")
+
         self.time_label = tk.Label(
             self.content_frame, text="00:05:00",
-            font=("Cascadia Mono", 36, "bold") if platform.system() == "Windows" else ("Consolas", 36, "bold"),
+            font=self._normal_time_font,
         )
         self.time_label.pack(pady=(8, 4))
 
@@ -571,14 +613,20 @@ class AlwaysOnTopTimer:
         if mode == "countdown":
             self.countdown_panel.pack(fill=tk.X)
             self.phase_badge.config(text="CUSTOM COUNTDOWN")
+            self.time_label.config(font=self._normal_time_font)
+            self.root.geometry("360x480")
             self._set_display_from_countdown_input()
         elif mode == "pomodoro":
             self.pomodoro_panel.pack(fill=tk.X)
             self.pomodoro_phase = "work"
+            self.time_label.config(font=self._normal_time_font)
+            self.root.geometry("360x480")
             self._update_pomodoro_display(reset=True)
             self.phase_badge.config(text="POMODORO")
         else:
             self.stopwatch_panel.pack(fill=tk.X)
+            self.time_label.config(font=self._stopwatch_time_font)
+            self.root.geometry("480x480")
             self._update_stopwatch_display()
             self.phase_badge.config(text="STOPWATCH")
 
@@ -678,7 +726,37 @@ class AlwaysOnTopTimer:
         except tk.TclError:
             self._clock_after_id = None
 
+    def _reassert_topmost(self) -> None:
+        # -topmost isn't equally sticky across window managers (some Linux
+        # WMs drop it when another window goes fullscreen), so re-assert
+        # periodically rather than relying on the one-time set at startup.
+        try:
+            self.root.attributes("-topmost", True)
+            self._topmost_after_id = self.root.after(TOPMOST_REASSERT_MS, self._reassert_topmost)
+        except tk.TclError:
+            self._topmost_after_id = None
+
     # ------------------------------------------------------------------ Audio
+
+    def _play_wav(self, path: str) -> bool:
+        """Try to play a bundled WAV via the OS's native player. Returns success."""
+        system = platform.system()
+        try:
+            if system == "Darwin":
+                subprocess.run(["afplay", path], timeout=5,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True
+            if system == "Linux":
+                for player in ("paplay", "aplay"):
+                    try:
+                        subprocess.run([player, path], timeout=5,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        return True
+                    except (FileNotFoundError, OSError):
+                        continue
+        except Exception:
+            pass
+        return False
 
     def play_alarm(self, long: bool = False) -> None:
         if platform.system() == "Windows" and winsound:
@@ -688,15 +766,19 @@ class AlwaysOnTopTimer:
                     winsound.Beep(1100, 350)
             else:
                 winsound.Beep(1000, 700)
-        else:
-            print("\a")
+            return
+        if os.path.exists(ALARM_WAV) and self._play_wav(ALARM_WAV):
+            return
+        print("\a")
 
     def play_nudge(self) -> None:
         if platform.system() == "Windows" and winsound:
             winsound.Beep(520, 280)
             winsound.Beep(420, 280)
-        else:
-            print("\a")
+            return
+        if os.path.exists(NUDGE_WAV) and self._play_wav(NUDGE_WAV):
+            return
+        print("\a")
 
     # ------------------------------------------------------------------ Helpers
 
@@ -705,6 +787,17 @@ class AlwaysOnTopTimer:
         mins, secs = divmod(total_seconds, 60)
         hours, mins = divmod(mins, 60)
         return f"{hours:02d}:{mins:02d}:{secs:02d}"
+
+    def format_stopwatch_time(self, total_seconds) -> str:
+        total_seconds = max(0.0, total_seconds)
+        whole_seconds = int(total_seconds)
+        millis = int(round((total_seconds - whole_seconds) * 1000))
+        if millis >= 1000:
+            millis -= 1000
+            whole_seconds += 1
+        mins, secs = divmod(whole_seconds, 60)
+        hours, mins = divmod(mins, 60)
+        return f"{hours:02d}:{mins:02d}:{secs:02d}.{millis:03d}"
 
     def _set_display_from_countdown_input(self) -> None:
         try:
@@ -886,12 +979,12 @@ class AlwaysOnTopTimer:
         elapsed = self.stopwatch_elapsed
         if self.stopwatch_running and self.stopwatch_start_time is not None:
             elapsed += time.time() - self.stopwatch_start_time
-        self.time_label.config(text=self.format_time(elapsed))
+        self.time_label.config(text=self.format_stopwatch_time(elapsed))
 
     def update_stopwatch(self) -> None:
         if self.stopwatch_running:
             self._update_stopwatch_display()
-            self.root.after(100, self.update_stopwatch)
+            self.root.after(30, self.update_stopwatch)
 
     # --- Monitors ---
 
@@ -900,12 +993,118 @@ class AlwaysOnTopTimer:
             self.screen_monitor.start()
             self.screen_status_label.config(text="Screen: watching…")
 
-        if self.camera_enabled.get() and CAMERA_AVAILABLE:
-            if not self.study_monitor.start():
-                messagebox.showwarning(
-                    "Camera",
-                    "Could not access the webcam.\nContinuing with screen monitoring only.",
+        if self.camera_enabled.get():
+            self._start_camera_monitor()
+
+    def _start_camera_monitor(self) -> None:
+        # Camera failure must never block Pomodoro/screen monitoring.
+        status = self.study_monitor.start()
+        if status in (CameraStatus.OK, CameraStatus.ALREADY_RUNNING):
+            return
+        if status == CameraStatus.NO_MODULE:
+            messagebox.showinfo(
+                "Camera",
+                "Camera presence check needs OpenCV, which isn't installed.\n"
+                "Install dependencies from requirements.txt to enable it.\n"
+                "Continuing with screen monitoring only.",
+            )
+            self.camera_enabled.set(False)
+            return
+        self._show_camera_issue_dialog(status)
+
+    def _open_camera_settings(self) -> None:
+        system = platform.system()
+        try:
+            if system == "Windows":
+                os.startfile("ms-settings:privacy-webcam")
+            elif system == "Darwin":
+                subprocess.run(
+                    ["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"],
+                    timeout=2,
                 )
+        except Exception:
+            pass
+
+    def _show_camera_issue_dialog(self, status: str) -> None:
+        system = platform.system()
+        t = self._theme()
+
+        headline_by_status = {
+            CameraStatus.NO_DEVICE: "No webcam detected",
+            CameraStatus.IN_USE: "Webcam is busy",
+            CameraStatus.PERMISSION_DENIED: "Camera access blocked",
+            CameraStatus.UNKNOWN_ERROR: "Camera could not start",
+        }
+        permission_body_by_os = {
+            "Windows": (
+                "Windows may be blocking camera access for this app.\n"
+                "Settings -> Privacy & security -> Camera, and turn on\n"
+                "\"Let desktop apps access your camera\"."
+            ),
+            "Darwin": (
+                "macOS may be blocking camera access for this app.\n"
+                "System Settings -> Privacy & Security -> Camera, and allow\n"
+                "access for your terminal or Python."
+            ),
+            "Linux": (
+                "Camera access may be blocked by your desktop's privacy portal.\n"
+                "Check Settings -> Privacy -> Camera, and confirm your user is in\n"
+                "the 'video' group (sudo usermod -aG video $USER, then log out)."
+            ),
+        }
+        body_by_status = {
+            CameraStatus.NO_DEVICE: "No camera hardware was found on this device.",
+            CameraStatus.IN_USE: (
+                "Another application appears to be using the webcam.\n"
+                "Close it and try again."
+            ),
+            CameraStatus.PERMISSION_DENIED: permission_body_by_os.get(
+                system, "The operating system may be blocking camera access."
+            ),
+            CameraStatus.UNKNOWN_ERROR: "The webcam could not be started for an unknown reason.",
+        }
+
+        win = tk.Toplevel(self.root)
+        win.title("Camera")
+        win.attributes("-topmost", True)
+        win.configure(bg=t["surface"])
+        win.resizable(False, False)
+
+        tk.Label(
+            win, text=headline_by_status.get(status, "Camera issue"),
+            font=("Segoe UI Semibold", 13), bg=t["surface"], fg=t["fg"],
+        ).pack(pady=(16, 6), padx=16)
+
+        tk.Label(
+            win, text=body_by_status.get(status, ""), font=("Segoe UI", 9),
+            bg=t["surface"], fg=t["muted"], wraplength=360, justify="left",
+        ).pack(pady=(0, 12), padx=16)
+
+        btn_row = tk.Frame(win, bg=t["surface"])
+        btn_row.pack(pady=(0, 16), padx=16)
+
+        def do_retry():
+            win.destroy()
+            self._start_camera_monitor()
+
+        def do_continue_without():
+            self.camera_enabled.set(False)
+            win.destroy()
+
+        button_kwargs = dict(
+            relief="flat", cursor="hand2", font=("Segoe UI", 9), bd=0, padx=8, pady=4,
+            bg=t["btn_bg"], fg=t["btn_fg"], activebackground=t["surface"], activeforeground=t["fg"],
+        )
+
+        if status == CameraStatus.PERMISSION_DENIED and system in ("Windows", "Darwin"):
+            tk.Button(
+                btn_row, text="Open Settings", command=self._open_camera_settings, **button_kwargs
+            ).pack(side=tk.LEFT, padx=4)
+
+        tk.Button(btn_row, text="Retry", command=do_retry, **button_kwargs).pack(side=tk.LEFT, padx=4)
+        tk.Button(
+            btn_row, text="Continue without camera", command=do_continue_without, **button_kwargs
+        ).pack(side=tk.LEFT, padx=4)
 
     def _stop_monitors(self) -> None:
         self.study_monitor.stop()
@@ -971,15 +1170,29 @@ class AlwaysOnTopTimer:
             f"Switch to educational content.\n{short}",
             t["danger"],
             is_content=True,
+            extra_buttons=[
+                ("Actually Educational", lambda: self._submit_content_feedback(title, "educational")),
+                ("Actually Neutral", lambda: self._submit_content_feedback(title, "neutral")),
+            ],
         )
         self.root.lift()
 
+    def _submit_content_feedback(self, title: str, correct_label: str) -> None:
+        # Local-only correction, folded back into classifier training data.
+        # See README for exactly what's stored and where.
+        try:
+            log_feedback(title, correct_label)
+        except Exception:
+            pass
+        self._close_content_alert()
+
     def _make_alert_window(
-        self, title: str, headline: str, body: str, bg: str, is_content: bool = False
+        self, title: str, headline: str, body: str, bg: str, is_content: bool = False,
+        extra_buttons: Optional[list] = None,
     ) -> tk.Toplevel:
         win = tk.Toplevel(self.root)
         win.title(title)
-        win.geometry("380x200")
+        win.geometry("380x240" if extra_buttons else "380x200")
         win.attributes("-topmost", True)
         win.configure(bg=bg)
         win.protocol("WM_DELETE_WINDOW", lambda: None)
@@ -1004,6 +1217,15 @@ class AlwaysOnTopTimer:
             self.content_alert_timer_label = timer_lbl
         else:
             self.study_alert_timer_label = timer_lbl
+
+        if extra_buttons:
+            btn_row = tk.Frame(win, bg=bg)
+            btn_row.pack(pady=(0, 12))
+            for text, command in extra_buttons:
+                tk.Button(
+                    btn_row, text=text, command=command,
+                    relief="flat", cursor="hand2", font=("Segoe UI", 8), bd=0, padx=8, pady=4,
+                ).pack(side=tk.LEFT, padx=4)
 
         self._update_alert_timers()
 
@@ -1048,6 +1270,12 @@ class AlwaysOnTopTimer:
             except tk.TclError:
                 pass
             self._clock_after_id = None
+        if self._topmost_after_id is not None:
+            try:
+                self.root.after_cancel(self._topmost_after_id)
+            except tk.TclError:
+                pass
+            self._topmost_after_id = None
         self.root.destroy()
 
 
