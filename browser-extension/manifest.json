@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Focus Timer — Always-On-Top Study Timer",
+  "version": "1.0.0",
+  "description": "Pomodoro/countdown/stopwatch timer with a trained educational-vs-entertainment tab classifier and an always-on-top floating widget.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background/service-worker.js",
+    "type": "module"
+  },
+  "permissions": ["storage", "alarms", "notifications", "tabs", "offscreen"],
+  "minimum_chrome_version": "116"
+}

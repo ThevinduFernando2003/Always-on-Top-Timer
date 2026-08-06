@@ -6,6 +6,13 @@ A free, cross-platform productivity timer that stays on top of your other apps. 
 
 > New here? Read **[HOW_TO_RUN.md](HOW_TO_RUN.md)** for a full beginner-friendly walkthrough.
 
+> Want it as a browser extension instead of a Python app? See
+> **[browser-extension/](browser-extension/README.md)** — same trained
+> classifier (ported to JS, verified against the Python model), Pomodoro/
+> countdown/stopwatch, and a Chromium-only always-on-top floating widget via
+> the Document Picture-in-Picture API. Not yet published to any store; load
+> it unpacked via `chrome://extensions` → Developer mode → Load unpacked.
+
 ---
 
 ## Quick start (any OS)

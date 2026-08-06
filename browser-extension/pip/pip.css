@@ -1,0 +1,86 @@
+:root {
+  --bg: #0f1419;
+  --surface: #1a2332;
+  --fg: #e8eef4;
+  --muted: #8b9aab;
+  --btn-bg: #243044;
+  --btn-fg: #e8eef4;
+  --accent: #2dd4bf;
+  --ok: #34d399;
+}
+
+.theme-light {
+  --bg: #eef2f6;
+  --surface: #ffffff;
+  --fg: #0f172a;
+  --muted: #64748b;
+  --btn-bg: #e2e8f0;
+  --btn-fg: #0f172a;
+  --accent: #0f766e;
+  --ok: #059669;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+
+.pip-root {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  gap: 4px;
+  padding: 8px;
+  text-align: center;
+}
+
+.pip-badge {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+}
+
+.pip-time {
+  font-family: Consolas, monospace;
+  font-size: 34px;
+  font-weight: bold;
+}
+
+.pip-phase {
+  font-size: 11px;
+  color: var(--muted);
+  min-height: 14px;
+}
+
+.pip-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.pip-btn {
+  padding: 4px 12px;
+  border-radius: 6px;
+  border: none;
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  font-weight: 600;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pip-btn-primary {
+  background: var(--accent);
+  color: var(--bg);
+}

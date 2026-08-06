@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Focus Timer</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body class="theme-dark">
+    <header class="header">
+      <span class="brand">FOCUS TIMER</span>
+      <button id="theme-toggle" class="icon-btn" title="Toggle theme">◐</button>
+    </header>
+
+    <nav class="mode-tabs" id="mode-tabs">
+      <button class="mode-tab" data-mode="countdown">Timer</button>
+      <button class="mode-tab" data-mode="pomodoro">Pomodoro</button>
+      <button class="mode-tab" data-mode="stopwatch">Stopwatch</button>
+    </nav>
+
+    <main class="content">
+      <section id="countdown-panel" class="panel">
+        <div class="hms-inputs">
+          <input id="cd-h" type="text" inputmode="numeric" maxlength="2" value="00" />
+          <span>:</span>
+          <input id="cd-m" type="text" inputmode="numeric" maxlength="2" value="05" />
+          <span>:</span>
+          <input id="cd-s" type="text" inputmode="numeric" maxlength="2" value="00" />
+        </div>
+        <p class="hint">Set hours : minutes : seconds</p>
+      </section>
+
+      <section id="pomodoro-panel" class="panel">
+        <p id="pomodoro-phase-label" class="phase-label">Work Session · 25 min</p>
+        <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+        <label class="toggle-row">
+          <input type="checkbox" id="screen-monitor-toggle" checked />
+          Screen monitor (edu vs entertainment)
+        </label>
+        <p id="screen-status" class="hint">Screen: idle</p>
+      </section>
+
+      <section id="stopwatch-panel" class="panel">
+        <p class="hint">Counts up from zero · Start / Stop / Reset</p>
+      </section>
+
+      <div class="time-display" id="time-display">00:05:00</div>
+      <div class="badge" id="mode-badge">CUSTOM COUNTDOWN</div>
+
+      <div class="btn-row">
+        <button id="start-btn" class="btn btn-primary">Start</button>
+        <button id="stop-btn" class="btn">Stop</button>
+        <button id="reset-btn" class="btn">Reset</button>
+      </div>
+
+      <button id="float-btn" class="btn btn-float" hidden>Float Timer ⧉</button>
+    </main>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
