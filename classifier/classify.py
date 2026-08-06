@@ -21,10 +21,14 @@ from pathlib import Path
 from typing import Optional
 
 from .keyword_fallback import classify_keyword
+from .preprocess import normalize_for_classification
 
 MODEL_PATH = Path(__file__).parent / "model.joblib"
 FEEDBACK_CSV = Path(__file__).parent / "data" / "user_feedback.csv"
-CONFIDENCE_THRESHOLD = 0.55
+# Raised from 0.55: a near-coin-flip model prediction (e.g. 0.48 vs 0.45)
+# should defer to the keyword fallback rather than win on a hair's-width
+# margin -- see INTERNAL_ARCHITECTURE.md for the case that motivated this.
+CONFIDENCE_THRESHOLD = 0.60
 
 VALID_LABELS = ("educational", "entertainment", "neutral")
 
@@ -69,10 +73,12 @@ def classify(window_title: str) -> str:
     if _own_window(title):
         return "neutral"
 
+    normalized = normalize_for_classification(title)
+
     model = _load_model()
     if model is not None:
         try:
-            proba = model.predict_proba([title])[0]
+            proba = model.predict_proba([normalized])[0]
             classes = list(model.classes_)
             best_index = max(range(len(proba)), key=lambda i: proba[i])
             confidence = proba[best_index]
@@ -82,7 +88,7 @@ def classify(window_title: str) -> str:
         except Exception:
             pass
 
-    return classify_keyword(title)
+    return classify_keyword(normalized)
 
 
 def log_feedback(title: str, correct_label: str) -> None:

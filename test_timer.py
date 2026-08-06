@@ -250,11 +250,71 @@ class TestTimerAppLogic(unittest.TestCase):
     def test_mode_switch(self):
         self.app.show_mode("pomodoro")
         self.assertEqual(self.app.mode, "pomodoro")
-        self.assertEqual(self.app.time_left, 3)
+        self.assertEqual(self.app.pomodoro_time_left, 3)
         self.app.show_mode("stopwatch")
         self.assertEqual(self.app.mode, "stopwatch")
         self.app.show_mode("countdown")
         self.assertEqual(self.app.mode, "countdown")
+
+    def test_switching_away_and_back_preserves_pomodoro_progress(self):
+        self.app.screen_enabled.set(False)
+        self.app.camera_enabled.set(False)
+        self.app.show_mode("pomodoro")
+        self.app.start_pomodoro()
+        # Let it tick down at least once (real 1s cadence).
+        deadline = time.time() + 1.5
+        while self.app.pomodoro_time_left == 3 and time.time() < deadline:
+            self.root.update()
+            time.sleep(0.05)
+        ticked_value = self.app.pomodoro_time_left
+        self.assertLess(ticked_value, 3, "Pomodoro should have ticked down at least once")
+
+        # Jumping to another tab and back must not reset the value or phase.
+        self.app.show_mode("countdown")
+        self.app.show_mode("pomodoro")
+        self.assertEqual(self.app.pomodoro_time_left, ticked_value)
+        self.assertEqual(self.app.pomodoro_phase, "work")
+        # Switching pauses it -- it shouldn't still be auto-running.
+        self.assertFalse(self.app.pomodoro_running)
+
+    def test_switching_away_and_back_preserves_countdown_progress(self):
+        self.app.show_mode("countdown")
+        self.app.h_var.set("0")
+        self.app.m_var.set("0")
+        self.app.s_var.set("5")
+        self.app.start_countdown()
+        deadline = time.time() + 1.5
+        while self.app.countdown_time_left == 5 and time.time() < deadline:
+            self.root.update()
+            time.sleep(0.05)
+        ticked_value = self.app.countdown_time_left
+        self.assertLess(ticked_value, 5, "Countdown should have ticked down at least once")
+
+        self.app.show_mode("pomodoro")
+        self.app.show_mode("countdown")
+        self.assertEqual(self.app.countdown_time_left, ticked_value)
+        self.assertEqual(self.app.time_label.cget("text"), self.app.format_time(ticked_value))
+        self.assertFalse(self.app.running)
+
+    def test_reset_is_the_only_thing_that_zeroes_progress(self):
+        self.app.show_mode("countdown")
+        self.app.h_var.set("0")
+        self.app.m_var.set("0")
+        self.app.s_var.set("5")
+        self.app.start_countdown()
+        deadline = time.time() + 1.5
+        while self.app.countdown_time_left == 5 and time.time() < deadline:
+            self.root.update()
+            time.sleep(0.05)
+        self.assertGreater(self.app.countdown_time_left, 0)
+
+        # Just stopping (pausing) must not reset it.
+        self.app.stop_action()
+        self.assertGreater(self.app.countdown_time_left, 0)
+
+        # Only Reset zeroes it back out.
+        self.app.reset_action()
+        self.assertEqual(self.app.countdown_time_left, 0)
 
     def test_countdown_runs_and_stops(self):
         self.app.show_mode("countdown")

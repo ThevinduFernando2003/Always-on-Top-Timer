@@ -342,11 +342,15 @@ class AlwaysOnTopTimer:
         self.root.minsize(340, 460)
 
         self.mode = "countdown"
-        self.time_left = 0
+        # Countdown and Pomodoro each keep their own remaining-time state so
+        # switching tabs can never clobber the other mode's progress -- only
+        # Stop (pauses, keeps the value) or Reset (zeroes it) may change it.
+        self.countdown_time_left = 0
         self.running = False
         self.is_dark_mode = True
 
         self.pomodoro_phase = "work"
+        self.pomodoro_time_left = self.work_sec
         self.pomodoro_running = False
 
         self.stopwatch_elapsed = 0.0
@@ -402,6 +406,9 @@ class AlwaysOnTopTimer:
 
         self._clock_after_id = None
         self._topmost_after_id = None
+        self._countdown_after_id = None
+        self._pomodoro_after_id = None
+        self._stopwatch_after_id = None
 
         self.build_ui()
         self.apply_theme()
@@ -604,6 +611,11 @@ class AlwaysOnTopTimer:
     def show_mode(self, mode: str) -> None:
         if mode not in self.MODES:
             return
+        # Pausing (not resetting) whichever mode is currently active -- this
+        # never touches countdown_time_left / pomodoro_time_left / phase, so
+        # jumping between tabs can't lose progress. Only stop_action() (via
+        # the Stop button) and reset_action() (via Reset) are allowed to
+        # change those values, and stop_all() itself never does.
         self.stop_all()
         self.mode = mode
 
@@ -615,13 +627,17 @@ class AlwaysOnTopTimer:
             self.phase_badge.config(text="CUSTOM COUNTDOWN")
             self.time_label.config(font=self._normal_time_font)
             self.root.geometry("360x480")
-            self._set_display_from_countdown_input()
+            if self.countdown_time_left > 0:
+                self.time_label.config(text=self.format_time(self.countdown_time_left))
+            else:
+                self._set_display_from_countdown_input()
         elif mode == "pomodoro":
             self.pomodoro_panel.pack(fill=tk.X)
-            self.pomodoro_phase = "work"
             self.time_label.config(font=self._normal_time_font)
             self.root.geometry("360x480")
-            self._update_pomodoro_display(reset=True)
+            # Only initialize to a fresh work session if there's truly no
+            # in-progress state yet (first time ever, or after Reset).
+            self._update_pomodoro_display(reset=(self.pomodoro_time_left <= 0))
             self.phase_badge.config(text="POMODORO")
         else:
             self.stopwatch_panel.pack(fill=tk.X)
@@ -817,7 +833,7 @@ class AlwaysOnTopTimer:
         w = max(self.progress_canvas.winfo_width(), 100)
         h = 6
         total = self.work_sec if self.pomodoro_phase == "work" else self.break_sec
-        remaining = self.time_left if self.mode == "pomodoro" else total
+        remaining = self.pomodoro_time_left if self.mode == "pomodoro" else total
         if total <= 0:
             ratio = 0
         else:
@@ -837,21 +853,34 @@ class AlwaysOnTopTimer:
         else:
             self.start_stopwatch()
 
+    def _cancel_after(self, attr: str) -> None:
+        after_id = getattr(self, attr, None)
+        if after_id is not None:
+            try:
+                self.root.after_cancel(after_id)
+            except tk.TclError:
+                pass
+            setattr(self, attr, None)
+
     def stop_action(self) -> None:
         if self.mode == "countdown":
             self.running = False
+            self._cancel_after("_countdown_after_id")
         elif self.mode == "pomodoro":
             self.pomodoro_running = False
+            self._cancel_after("_pomodoro_after_id")
             self._stop_monitors()
         else:
             if self.stopwatch_running and self.stopwatch_start_time is not None:
                 self.stopwatch_elapsed += time.time() - self.stopwatch_start_time
             self.stopwatch_running = False
             self.stopwatch_start_time = None
+            self._cancel_after("_stopwatch_after_id")
 
     def reset_action(self) -> None:
         self.stop_all()
         if self.mode == "countdown":
+            self.countdown_time_left = 0
             self._set_display_from_countdown_input()
         elif self.mode == "pomodoro":
             self.pomodoro_phase = "work"
@@ -868,6 +897,9 @@ class AlwaysOnTopTimer:
             self.stopwatch_elapsed += time.time() - self.stopwatch_start_time
         self.stopwatch_running = False
         self.stopwatch_start_time = None
+        self._cancel_after("_countdown_after_id")
+        self._cancel_after("_pomodoro_after_id")
+        self._cancel_after("_stopwatch_after_id")
         self._stop_monitors()
         self._close_study_alert()
         self._close_content_alert()
@@ -877,30 +909,43 @@ class AlwaysOnTopTimer:
     def start_countdown(self) -> None:
         if self.running:
             return
-        try:
-            h = int(self.h_var.get())
-            m = int(self.m_var.get())
-            s = int(self.s_var.get())
-            self.time_left = h * 3600 + m * 60 + s
-            if self.time_left <= 0:
+        # Only (re)read the input fields when there's no in-progress
+        # countdown to resume -- pressing Start after a Stop must continue
+        # from where it left off, not restart from the input boxes.
+        if self.countdown_time_left <= 0:
+            try:
+                h = int(self.h_var.get())
+                m = int(self.m_var.get())
+                s = int(self.s_var.get())
+            except ValueError:
+                messagebox.showerror("Invalid Input", "Please enter valid time values.")
+                return
+            self.countdown_time_left = h * 3600 + m * 60 + s
+            if self.countdown_time_left <= 0:
                 messagebox.showerror("Invalid Input", "Please set a time greater than zero.")
                 return
-            self.running = True
-            self.update_countdown()
-        except ValueError:
-            messagebox.showerror("Invalid Input", "Please enter valid time values.")
+        self.running = True
+        # Show the current value immediately; the first real decrement only
+        # happens after a full second has actually elapsed (avoids eating a
+        # second off the count every time Start is pressed/resumed).
+        self.time_label.config(text=self.format_time(self.countdown_time_left))
+        self._countdown_after_id = self.root.after(1000, self.update_countdown)
 
     def update_countdown(self) -> None:
-        if self.running and self.time_left > 0:
-            self.time_label.config(text=self.format_time(self.time_left))
-            self.time_left -= 1
-            self.root.after(1000, self.update_countdown)
-        elif self.time_left <= 0 and self.running:
-            self.running = False
-            self.time_label.config(text="00:00:00")
-            self.root.lift()
-            self.play_alarm(long=True)
-            messagebox.showinfo("Timer", "Time's up!")
+        if not self.running:
+            return
+        if self.countdown_time_left > 0:
+            self.countdown_time_left -= 1
+        self.time_label.config(text=self.format_time(self.countdown_time_left))
+        if self.countdown_time_left > 0:
+            self._countdown_after_id = self.root.after(1000, self.update_countdown)
+            return
+
+        self._countdown_after_id = None
+        self.running = False
+        self.root.lift()
+        self.play_alarm(long=True)
+        messagebox.showinfo("Timer", "Time's up!")
 
     # --- Pomodoro ---
 
@@ -910,11 +955,17 @@ class AlwaysOnTopTimer:
         self.pomodoro_running = True
         if self.pomodoro_phase == "work":
             self._start_monitors()
-        self.update_pomodoro()
+        # Show the current value immediately; the first real decrement only
+        # happens after a full second has actually elapsed (same fix as
+        # start_countdown -- resuming must not eat a second off the count).
+        self.time_label.config(text=self.format_time(self.pomodoro_time_left))
+        self._draw_progress()
+        self._pomodoro_after_id = self.root.after(1000, self.update_pomodoro)
 
     def _update_pomodoro_display(self, reset: bool = False) -> None:
         if reset:
-            self.time_left = self.work_sec if self.pomodoro_phase == "work" else self.break_sec
+            self.pomodoro_phase = "work"
+            self.pomodoro_time_left = self.work_sec
         t = self._theme()
         if self.pomodoro_phase == "work":
             mins = self.work_sec // 60
@@ -922,22 +973,24 @@ class AlwaysOnTopTimer:
         else:
             mins = self.break_sec // 60
             self.pomodoro_status.config(text=f"Break · {mins} min", fg=t["ok"])
-        self.time_label.config(text=self.format_time(self.time_left))
+        self.time_label.config(text=self.format_time(self.pomodoro_time_left))
         self._draw_progress()
 
     def update_pomodoro(self) -> None:
         if not self.pomodoro_running:
             return
 
-        self.time_label.config(text=self.format_time(self.time_left))
+        if self.pomodoro_time_left > 0:
+            self.pomodoro_time_left -= 1
+        self.time_label.config(text=self.format_time(self.pomodoro_time_left))
         self._draw_progress()
         self._update_alert_timers()
 
-        if self.time_left > 0:
-            self.time_left -= 1
-            self.root.after(1000, self.update_pomodoro)
+        if self.pomodoro_time_left > 0:
+            self._pomodoro_after_id = self.root.after(1000, self.update_pomodoro)
             return
 
+        self._pomodoro_after_id = None
         self.pomodoro_running = False
         self._stop_monitors()
         self._close_study_alert()
@@ -951,10 +1004,10 @@ class AlwaysOnTopTimer:
                 f"{self.work_sec // 60}-minute work session complete!\nTake a {self.break_sec // 60}-minute break.",
             )
             self.pomodoro_phase = "break"
-            self.time_left = self.break_sec
+            self.pomodoro_time_left = self.break_sec
             self._update_pomodoro_display()
             self.pomodoro_running = True
-            self.root.after(500, self.update_pomodoro)
+            self._pomodoro_after_id = self.root.after(500, self.update_pomodoro)
         else:
             self.play_alarm(long=True)
             self.root.lift()
@@ -963,7 +1016,7 @@ class AlwaysOnTopTimer:
                 f"Break is over!\nReady for another {self.work_sec // 60}-minute session?",
             )
             self.pomodoro_phase = "work"
-            self.time_left = self.work_sec
+            self.pomodoro_time_left = self.work_sec
             self._update_pomodoro_display()
 
     # --- Stopwatch ---
@@ -984,7 +1037,7 @@ class AlwaysOnTopTimer:
     def update_stopwatch(self) -> None:
         if self.stopwatch_running:
             self._update_stopwatch_display()
-            self.root.after(30, self.update_stopwatch)
+            self._stopwatch_after_id = self.root.after(30, self.update_stopwatch)
 
     # --- Monitors ---
 
@@ -1238,7 +1291,7 @@ class AlwaysOnTopTimer:
         return win
 
     def _update_alert_timers(self) -> None:
-        remaining = f"Remaining: {self.format_time(self.time_left)}"
+        remaining = f"Remaining: {self.format_time(self.pomodoro_time_left)}"
         if getattr(self, "study_alert_timer_label", None) is not None:
             try:
                 if self.study_alert_window and self.study_alert_window.winfo_exists():
@@ -1264,18 +1317,8 @@ class AlwaysOnTopTimer:
 
     def on_close(self) -> None:
         self.stop_all()
-        if self._clock_after_id is not None:
-            try:
-                self.root.after_cancel(self._clock_after_id)
-            except tk.TclError:
-                pass
-            self._clock_after_id = None
-        if self._topmost_after_id is not None:
-            try:
-                self.root.after_cancel(self._topmost_after_id)
-            except tk.TclError:
-                pass
-            self._topmost_after_id = None
+        self._cancel_after("_clock_after_id")
+        self._cancel_after("_topmost_after_id")
         self.root.destroy()
 
 

@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 from classifier import classify as classify_module
 from classifier.keyword_fallback import classify_keyword
+from classifier.preprocess import normalize_for_classification, strip_browser_suffix
 
 
 class TestKeywordFallback(unittest.TestCase):
@@ -156,6 +157,70 @@ class TestIndependentEdgeCases(unittest.TestCase):
             if actual != expected:
                 failures.append(f"{title!r}: expected {expected}, got {actual}")
         self.assertEqual(failures, [], "Misclassified edge cases:\n" + "\n".join(failures))
+
+
+class TestBrowserSuffixPreprocessing(unittest.TestCase):
+    def test_strips_known_browser_suffixes(self):
+        self.assertEqual(
+            strip_browser_suffix("Triple Integral | Integral Calculus - Google Chrome"),
+            "Triple Integral | Integral Calculus",
+        )
+        self.assertEqual(
+            strip_browser_suffix("Some Page - Mozilla Firefox"), "Some Page"
+        )
+        self.assertEqual(strip_browser_suffix("Some Page - Edge"), "Some Page")
+        self.assertEqual(strip_browser_suffix("Some Page | Safari"), "Some Page")
+
+    def test_leaves_content_site_names_alone(self):
+        # Only browser chrome is stripped -- YouTube/Netflix/Coursera etc.
+        # are real content signal and must be preserved.
+        self.assertEqual(
+            strip_browser_suffix("Triple Integral - YouTube"), "Triple Integral - YouTube"
+        )
+        self.assertEqual(
+            strip_browser_suffix("Stranger Things - Netflix"), "Stranger Things - Netflix"
+        )
+
+    def test_normalize_handles_empty_and_none(self):
+        self.assertEqual(normalize_for_classification(""), "")
+        self.assertEqual(normalize_for_classification(None), "")
+
+
+class TestReportedBugRegressions(unittest.TestCase):
+    """
+    Permanent regression coverage for a real user-reported bug: math/science
+    lecture titles on YouTube were misclassified as entertainment. Root
+    cause was data scarcity, not a code defect -- "youtube" was a rare,
+    noisy token in training (biasing its learned weight toward
+    entertainment) and "triple"/"integral" didn't exist in the vocabulary
+    at all. Fixed via classifier/preprocess.py + a much larger, more
+    balanced dataset (see classifier/generate_dataset.py and
+    INTERNAL_ARCHITECTURE.md). These titles are close variants of the
+    reported one, not the literal training rows, so this also checks
+    generalization rather than memorization.
+    """
+
+    CASES = [
+        ("Triple Integral | Integral Calculus - YouTube", "educational"),
+        ("Triple Integral | Integral Calculus", "educational"),
+        ("Triple Integral | Integral Calculus - Google Chrome", "educational"),
+        ("Surface Integrals in Vector Fields - YouTube", "educational"),
+        ("Laplace Transform Examples - YouTube", "educational"),
+        ("Quantum Field Theory Lecture 3 - YouTube", "educational"),
+        ("GitHub - microsoft/vscode", "educational"),
+        # Genuine unlabeled entertainment must still be caught -- the fix
+        # must not have overcorrected into never flagging entertainment.
+        ("MrBeast $1,000,000 Challenge - YouTube", "entertainment"),
+        ("Funny Fails Compilation 2024 - YouTube", "entertainment"),
+    ]
+
+    def test_regression_cases_classified_correctly(self):
+        failures = []
+        for title, expected in self.CASES:
+            actual = classify_module.classify(title)
+            if actual != expected:
+                failures.append(f"{title!r}: expected {expected}, got {actual}")
+        self.assertEqual(failures, [], "Regressed:\n" + "\n".join(failures))
 
 
 if __name__ == "__main__":

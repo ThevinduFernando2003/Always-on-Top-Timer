@@ -42,6 +42,10 @@ EDU_SITES = [
     "Google Docs", "Microsoft OneNote", "Evernote", "Obsidian", "RemNote",
     "Numberphile", "Veritasium", "MIT xPro", "Udacity", "Treehouse", "Educative.io",
     "Real Python", "Interview Cake", "AlgoExpert", "Project Euler", "Zoom - Class",
+    # YouTube hosts both educational and entertainment content -- included on
+    # both site lists (see ENT_SITES too) so the model learns the site name
+    # itself is a weak/neutral signal, not an entertainment-coded one.
+    "YouTube",
 ]
 
 EDU_PAGES = [
@@ -60,6 +64,31 @@ EDU_PAGES = [
     "Research Paper Draft", "Literature Review: Climate Change", "Past Paper 2019",
     "Office Hours Notes", "Dissertation Chapter 3", "Coding Interview Practice",
     "Study Group Notes",
+    # STEM vocabulary -- calculus/physics/chemistry/CS/econ terms that need
+    # to actually exist in the training vocabulary (previously "triple" and
+    # "integral" appeared in zero training rows, so the model had no signal
+    # for them at all and defaulted to whatever else was in the title).
+    "Triple Integral Explained", "Double Integral Practice Problems",
+    "Partial Derivatives Tutorial", "Vector Calculus: Gradient and Divergence",
+    "Curl of a Vector Field", "Eigenvalues and Eigenvectors Explained",
+    "Taylor Series Expansion", "Fourier Transform Basics", "Limits and Continuity",
+    "Chain Rule Practice Problems", "Related Rates Word Problems",
+    "Integration by Parts Tutorial", "U-Substitution Explained",
+    "Multivariable Calculus Lecture", "Differential Equations Introduction",
+    "Kinematics: Projectile Motion", "Electromagnetism: Maxwell's Equations",
+    "Quantum Entanglement Explained", "Thermodynamic Entropy Lecture",
+    "Stoichiometry Practice Problems", "Molarity and Molality Explained",
+    "Redox Reactions Tutorial", "Organic Synthesis Mechanisms",
+    "Big-O Notation Explained", "Recursion Tutorial for Beginners",
+    "Dynamic Programming Practice", "Binary Search Trees Explained",
+    "Hash Tables and Hash Maps", "Graph Theory: Shortest Path Algorithms",
+    "Number Theory: Prime Factorization", "Probability Theory Lecture",
+    "Supply and Demand Explained", "Opportunity Cost Tutorial",
+    "GDP and Economic Growth Lecture", "Linear Regression Explained",
+    "Matrix Multiplication Tutorial", "Complex Numbers Introduction",
+    "Trigonometric Identities Explained", "Series Convergence Tests",
+    "Surface Integrals Explained", "Line Integrals Tutorial",
+    "Green's Theorem and Stokes' Theorem", "Divergence Theorem Practice",
 ]
 
 ENT_SITES = [
@@ -72,6 +101,9 @@ ENT_SITES = [
     "Call of Duty", "Candy Crush", "Among Us", "Clash of Clans", "ESPN", "DAZN",
     "WWE Network", "IGN", "YouTube Gaming", "YouTube Shorts", "YouTube Music",
     "SoundCloud", "Vimeo", "MyAnimeList",
+    # See the matching comment on EDU_SITES -- YouTube is deliberately on
+    # both lists.
+    "YouTube",
 ]
 
 ENT_PAGES = [
@@ -85,6 +117,15 @@ ENT_PAGES = [
     "Story - Friends Group Chat", "Voice Call - Gaming Squad", "New Episode Drop",
     "Season Finale Recap", "Highlight Reel", "Late Night Talk Show Clips",
     "Music Playlist - Chill Vibes", "Watch Party", "Fan Theories Discussion",
+    # Generic creator/challenge-style content -- often has no obvious
+    # "entertainment" keyword (no mention of gaming/comedy/movie/etc.), so
+    # the model needs its own signal for this pattern rather than relying
+    # on the keyword fallback to catch it.
+    "$1,000,000 Challenge", "Extreme 24 Hour Challenge", "Try Not To Laugh Challenge",
+    "I Spent 100 Hours In A Box", "World's Largest Candy Challenge",
+    "Giant Vending Machine Challenge", "Last To Leave Wins $10,000",
+    "Surviving 24 Hours Challenge", "Best Friend Vs Bestie Challenge",
+    "I Bought Every Item In The Store", "Extreme Hide and Seek Challenge",
 ]
 
 NEUTRAL_APPS = [
@@ -151,6 +192,17 @@ HARD_CASES = [
     ("Personal Finance App - Banking", "neutral"),
     ("Reddit - r/AskHistorians", "educational"),
     ("Reddit - r/funny", "entertainment"),
+    # "Reddit" is otherwise strongly entertainment-coded in training (many
+    # generated Reddit+entertainment-page combos, only a couple educational
+    # counter-examples) -- add more educational subreddit variety so the
+    # model doesn't learn "reddit" itself as an entertainment signal.
+    ("Reddit - r/AskScience discussion thread", "educational"),
+    ("Reddit - r/explainlikeimfive", "educational"),
+    ("Reddit - r/Python programming help", "educational"),
+    ("Reddit - r/dataisbeautiful", "educational"),
+    ("Reddit - r/compsci research paper thread", "educational"),
+    ("Reddit - r/artificial discussion", "educational"),
+    ("Reddit - r/HomeworkHelp calculus question", "educational"),
     ("LinkedIn Learning - Excel for Data Analysis", "educational"),
     ("Excel - Q3 Budget.xlsx", "neutral"),
     ("How Video Games Are Made - YouTube Documentary", "educational"),
@@ -167,6 +219,29 @@ HARD_CASES = [
     ("Twitch - Study With Me Stream", "educational"),
     ("Twitch - Coding Livestream: Building a Web App", "educational"),
     ("Twitch - Software Engineering Interview Prep Stream", "educational"),
+    # Reported bug: math/science lecture content on YouTube was misclassified
+    # as entertainment because "youtube" was a rare, noisy token in training
+    # (see INTERNAL_ARCHITECTURE.md). These teach the model that a math/
+    # science title suffixed with "- YouTube" is still educational.
+    ("Triple Integral | Integral Calculus - YouTube", "educational"),
+    ("Triple Integral | Integral Calculus", "educational"),
+    ("Double Integral in Polar Coordinates - YouTube", "educational"),
+    ("Partial Derivatives Explained - YouTube", "educational"),
+    ("Vector Calculus Lecture 5 - YouTube", "educational"),
+    ("Organic Chemistry Reaction Mechanisms - YouTube", "educational"),
+    ("Newtonian Mechanics: Projectile Motion - YouTube", "educational"),
+    ("Linear Algebra: Eigenvalues Explained - YouTube", "educational"),
+    ("online.uom.lk - Calculus Lecture Recording", "educational"),
+    ("MOOC Platform - Discrete Mathematics Module 3", "educational"),
+    # GitHub / "Microsoft" disambiguation -- the site name alone shouldn't
+    # force a label; a personal non-code repo isn't automatically educational
+    # just because it's hosted on GitHub.
+    ("GitHub - my-vacation-photos-backup", "neutral"),
+    ("GitHub - microsoft/vscode", "educational"),
+    ("GitHub - dotfiles-personal-config", "neutral"),
+    ("GitHub - my-random-notes-repo", "neutral"),
+    ("GitHub - family-recipe-collection", "neutral"),
+    ("GitHub - wedding-invitation-site", "neutral"),
 ]
 
 TEMPLATES = TEMPLATES_PAGE_SITE + TEMPLATES_SITE_ONLY
@@ -200,9 +275,9 @@ def generate() -> list[tuple[str, str]]:
     rng = random.Random(RANDOM_SEED)
 
     rows: list[tuple[str, str]] = []
-    rows += _build_rows(rng, EDU_SITES, EDU_PAGES, "educational", 550)
-    rows += _build_rows(rng, ENT_SITES, ENT_PAGES, "entertainment", 550)
-    rows += _build_rows(rng, NEUTRAL_APPS, NEUTRAL_PAGES, "neutral", 350)
+    rows += _build_rows(rng, EDU_SITES, EDU_PAGES, "educational", 750)
+    rows += _build_rows(rng, ENT_SITES, ENT_PAGES, "entertainment", 700)
+    rows += _build_rows(rng, NEUTRAL_APPS, NEUTRAL_PAGES, "neutral", 400)
     rows += HARD_CASES
 
     rng.shuffle(rows)

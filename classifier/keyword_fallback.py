@@ -74,8 +74,15 @@ def classify_keyword(window_title: str) -> str:
             return "educational"
         if ent_hits > 0:
             return "entertainment"
-        # Plain YouTube / Vimeo with no clear signal -> treat as risk (entertainment)
-        return "entertainment"
+        # Plain YouTube/Vimeo with genuinely no keyword signal either way:
+        # previously defaulted to "entertainment" as a deliberate risk bias,
+        # but that compounded with borderline-low model confidence to
+        # mislabel real educational content (e.g. math/science lecture
+        # titles with no recognized keyword) as entertainment. Neutral is
+        # the more honest "we don't know" default -- the ML model is what
+        # should be catching genuine entertainment content with no keyword
+        # hit, not this fallback's guess.
+        return "neutral"
 
     if edu_hits > ent_hits and edu_hits > 0:
         return "educational"

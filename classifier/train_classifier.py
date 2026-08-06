@@ -19,6 +19,8 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
+from .preprocess import normalize_for_classification
+
 DATA_DIR = Path(__file__).parent / "data"
 SEED_CSV = DATA_DIR / "seed_dataset.csv"
 FEEDBACK_CSV = DATA_DIR / "user_feedback.csv"
@@ -39,6 +41,13 @@ def _load_rows() -> list[tuple[str, str]]:
                 title = (record.get("title") or "").strip()
                 label = (record.get("label") or "").strip().lower()
                 if not title or label not in VALID_LABELS:
+                    continue
+                # Same normalization applied at inference time (classify.py)
+                # -- train/inference must never see differently-preprocessed
+                # text or the model's learned weights won't mean what the
+                # confidence threshold assumes they mean.
+                title = normalize_for_classification(title)
+                if not title:
                     continue
                 # User feedback overrides the seed row for the same title.
                 key = title.lower()
