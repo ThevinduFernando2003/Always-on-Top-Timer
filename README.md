@@ -47,6 +47,12 @@ python timer.py
 
 ---
 
+## Chrome extension
+
+There is also a browser version in **[`chrome-extension/`](chrome-extension/)**: the same Pomodoro / countdown / stopwatch, a timer that floats on top of all windows, and every website sorted into **Educational, Research, Work, News, Social Media, Entertainment, Shopping, Not Suitable or Other**, with the reason shown. It reuses this app's trained classifier. See [chrome-extension/README.md](chrome-extension/README.md).
+
+---
+
 ## Requirements
 
 | Need | Notes |

@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Focus Timer - Pomodoro & Website Categories",
+  "short_name": "Focus Timer",
+  "version": "1.0.0",
+  "description": "Pomodoro, countdown and stopwatch with an always-on-top window. Sorts every site into study, research, work or entertainment.",
+  "minimum_chrome_version": "116",
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Focus Timer",
+    "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png" }
+  },
+  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
+  "permissions": ["tabs", "storage", "alarms", "notifications", "offscreen", "idle", "favicon"],
+  "commands": {
+    "_execute_action": { "suggested_key": { "default": "Alt+Shift+F" }, "description": "Open Focus Timer" }
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; connect-src 'self'; img-src 'self'; style-src 'self'; media-src 'self'"
+  }
+}
