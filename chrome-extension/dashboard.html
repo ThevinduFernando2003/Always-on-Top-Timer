@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Focus Timer</title>
+  <link rel="icon" href="icons/icon32.png">
+  <link rel="stylesheet" href="ui.css">
+  <link rel="stylesheet" href="dashboard.css">
+  <script type="module" src="dashboard.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand"><img src="icons/icon48.png" width="32" height="32" alt=""><div><h1>Focus Timer</h1><span class="muted small">Pomodoro, countdown and stopwatch, plus a clear picture of where your browsing time goes</span></div></div>
+  </header>
+
+  <section id="welcome" class="card welcome" hidden>
+    <h2>👋 Welcome! Here is how it works</h2>
+    <ol>
+      <li><b>Every website gets a category</b>: Educational, Research, Work, News, Social, Entertainment, Shopping, Not Suitable or Other. Click the toolbar icon to see the current site's category and why.</li>
+      <li><b>Start a Pomodoro</b>. While you focus, entertainment, social and shopping sites give you a reminder, and not-suitable sites are blocked. Breaks are free time.</li>
+      <li><b>Float the timer</b> so it stays on top of all your windows, even outside Chrome.</li>
+      <li>If a site is in the wrong category, change it: it remembers your choice.</li>
+    </ol>
+    <p class="small muted">Everything stays on this computer. The extension never sends your browsing anywhere.</p>
+    <button id="welcome-close" class="btn small" type="button">Got it</button>
+  </section>
+
+  <section id="float-prompt" class="card float-prompt" hidden>
+    <b>Click the button to float the timer on top of every window.</b>
+    <button id="float-now" class="btn primary" type="button">⧉ Float timer now</button>
+    <span class="small muted">Keep this tab open: closing it also closes the floating timer.</span>
+  </section>
+
+  <div class="grid">
+    <section class="card"><div id="timer"></div></section>
+
+    <section class="card">
+      <div class="head"><h2>Today</h2><span id="score" class="score"></span></div>
+      <div id="today-bar" class="bar"></div>
+      <ul id="today-list" class="legend big"></ul>
+    </section>
+  </div>
+
+  <section class="card">
+    <div class="head"><h2>Open tabs by category</h2><button id="tabs-refresh" class="btn small" type="button">Refresh</button></div>
+    <div id="tab-groups" class="groups"></div>
+  </section>
+
+  <section class="card">
+    <h2>Last 7 days</h2>
+    <div id="week" class="week"></div>
+  </section>
+
+  <section class="card">
+    <h2>What each category means</h2>
+    <div id="guide" class="guide"></div>
+  </section>
+
+  <section class="card settings">
+    <h2>Settings</h2>
+    <form id="settings">
+      <fieldset>
+        <legend>Pomodoro</legend>
+        <label>Focus <input name="workMin" type="number" min="1" max="180"> min</label>
+        <label>Short break <input name="breakMin" type="number" min="1" max="60"> min</label>
+        <label>Long break <input name="longBreakMin" type="number" min="1" max="120"> min</label>
+        <label>Long break every <input name="longEvery" type="number" min="2" max="12"> rounds</label>
+        <label class="check"><input name="autoStartNext" type="checkbox"> Start the next phase automatically</label>
+        <label class="check"><input name="sound" type="checkbox"> Play sounds <button id="test-sound" class="btn small" type="button">Test</button></label>
+      </fieldset>
+      <fieldset>
+        <legend>During focus time, on each kind of site…</legend>
+        <div id="actions" class="actions"></div>
+        <label class="check"><input name="alwaysBlockNotSuitable" type="checkbox"> Always block Not Suitable sites, even outside focus time</label>
+      </fieldset>
+      <fieldset>
+        <legend>Tracking</legend>
+        <label class="check"><input name="tracking" type="checkbox"> Record time spent per category (kept on this computer only)</label>
+        <button id="clear-stats" class="btn small danger" type="button">Clear history</button>
+      </fieldset>
+    </form>
+    <h2 class="sub">Your category corrections</h2>
+    <ul id="overrides" class="overrides"></ul>
+  </section>
+
+  <p class="small muted foot">Focus Timer is part of <a href="https://github.com/ThevinduFernando2003/Always-on-Top-Timer" target="_blank" rel="noopener noreferrer">Always-on-Top Timer</a>. No data leaves your computer.</p>
+</div>
+</body>
+</html>

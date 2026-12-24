@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Focus Timer</title>
+  <link rel="stylesheet" href="ui.css">
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><img src="icons/icon32.png" width="20" height="20" alt=""><h1>Focus Timer</h1></div>
+    <button id="open-dash" class="btn small" type="button">Dashboard ↗</button>
+  </header>
+
+  <section id="site" class="card site">
+    <div class="site-head"><span class="muted small">This site</span><span id="site-conf" class="small muted"></span></div>
+    <div class="site-main"><img id="site-icon" width="18" height="18" alt=""><b id="site-host"></b></div>
+    <div id="site-chip"></div>
+    <p id="site-reason" class="small muted"></p>
+    <label class="fix small muted">Wrong? Set it to <span id="site-fix"></span></label>
+  </section>
+
+  <section id="timer" class="card"></section>
+  <button id="float" class="btn block" type="button" title="Opens a small timer window that stays above every app">⧉ Float timer on top of all windows</button>
+
+  <section class="card today">
+    <div class="site-head"><h2>Today</h2><span id="score" class="small"></span></div>
+    <div id="today-bar" class="bar"></div>
+    <ul id="today-legend" class="legend"></ul>
+  </section>
+</body>
+</html>

@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Blocked during focus</title>
+  <link rel="icon" href="icons/icon32.png">
+  <link rel="stylesheet" href="ui.css">
+  <link rel="stylesheet" href="blocked.css">
+  <script type="module" src="blocked.js"></script>
+</head>
+<body>
+  <main class="card box">
+    <div id="chip"></div>
+    <h1 id="headline">This site is blocked during focus time</h1>
+    <p><b id="host"></b>: <span id="reason" class="muted"></span></p>
+    <div id="timer" class="mini"></div>
+    <div class="actions">
+      <button id="back" class="btn primary" type="button">← Go back to work</button>
+      <button id="allow" class="btn" type="button">Allow for 5 minutes</button>
+      <button id="fix" class="btn" type="button">This is for study / work</button>
+    </div>
+    <p class="small muted">You chose to block this kind of site while focusing. Change that in the Focus Timer dashboard settings.</p>
+  </main>
+</body>
+</html>
