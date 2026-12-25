@@ -51,6 +51,10 @@ python timer.py
 
 There is also a browser version in **[`chrome-extension/`](chrome-extension/)**: the same Pomodoro / countdown / stopwatch, a timer that floats on top of all windows, and every website sorted into **Educational, Research, Work, News, Social Media, Entertainment, Shopping, Not Suitable or Other**, with the reason shown. It reuses this app's trained classifier. See [chrome-extension/README.md](chrome-extension/README.md).
 
+<p align="center">
+  <img src="chrome-extension/docs/screenshots/dashboard.png" width="640" alt="Focus Timer extension dashboard">
+</p>
+
 ---
 
 ## Requirements

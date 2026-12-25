@@ -2,6 +2,14 @@
 
 The browser version of Always-on-Top Timer: **Pomodoro, countdown and stopwatch**, a timer that **floats on top of every window**, and **clear website categories** so you always know whether you're studying, working or drifting.
 
+<p align="center">
+  <img src="docs/screenshots/dashboard.png" width="640" alt="Focus Timer dashboard: Pomodoro timer and today's time by category">
+</p>
+<p align="center">
+  <img src="docs/screenshots/popup.png" width="240" alt="Focus Timer popup with the current site's category and the timer">
+  <img src="docs/screenshots/blocked.png" width="360" alt="Block page shown for a not-suitable site during a focus round">
+</p>
+
 ## Features
 - **Every site gets a category**, with the reason shown:
   📚 Educational · 🔬 Research · 💼 Work & Productivity · 📰 News · 💬 Social Media · 🎬 Entertainment · 🛒 Shopping · ⛔ Not Suitable (adult, gambling, piracy) · 🌐 Other
@@ -11,6 +19,11 @@ The browser version of Always-on-Top Timer: **Pomodoro, countdown and stopwatch*
 - **Dashboard.** Today's time per category with a focus score, all open tabs grouped by category (close all distracting tabs in one click), the last 7 days, and settings.
 - **Learns from you.** Change a site's category once (or a single YouTube video's) and it remembers.
 - Toolbar badge with minutes left, notifications and sounds when a phase ends. Shortcut **Alt+Shift+F**.
+
+<p align="center">
+  <img src="docs/screenshots/tabs.png" width="640" alt="Open tabs grouped by category, each with the reason for its category">
+  <br><sub>Open tabs grouped by category, with the reason for each.</sub>
+</p>
 
 ## Privacy
 No data leaves your computer. There are no host permissions or content scripts, so it cannot read page content. It sees only tab addresses and titles (`tabs`), and its Content Security Policy blocks network requests. Browsing time is stored in `chrome.storage.local` on your device.
