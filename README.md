@@ -6,6 +6,12 @@ A free, cross-platform productivity timer that stays on top of your other apps. 
 
 > New here? Read **[HOW_TO_RUN.md](HOW_TO_RUN.md)** for a full beginner-friendly walkthrough.
 
+<p align="center">
+  <img src="docs/screenshots/desktop-countdown.png" width="300" alt="Desktop timer showing a custom 5-minute countdown">
+  <img src="docs/screenshots/desktop-pomodoro.png" width="300" alt="Desktop timer in Pomodoro mode with the screen monitor turned on">
+  <br><sub>Custom countdown and Pomodoro with screen monitoring, on Windows.</sub>
+</p>
+
 ---
 
 ## Quick start (any OS)
